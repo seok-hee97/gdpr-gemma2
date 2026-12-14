@@ -2,24 +2,24 @@
 ## GDPR Compliance Assistant: AI-Powered Data Protection Guidance
 
 🚀 **Project Highlights:**
-- Specialized AI model for GDPR compliance guidance
+- Research project: fine-tuning a small open model for GDPR Q&A, with the negative results documented
 - Fine-tuned Google's Gemma 2B using a 3-Stage Training Pipeline (SFT -> Dynamic Rejection -> DPO)
 - Implemented QLoRA for efficient, resource-friendly training
-- Designed to provide accurate, relevant responses to GDPR-related inquiries
 - Qualitative evaluation using LLM-as-a-judge (GPT-4o)
 
+> **Status:** in the evaluation so far, no fine-tuned variant outperforms the base `gemma-2-2b-it`. These results are preliminary because of [known issues](#known-issues-with-these-results) in the evaluation and in the DPO runs. This is not a legal-advice tool.
+
 ## Project Description
-This project develops an advanced AI model specialized in providing guidance on GDPR (General Data Protection Regulation) compliance.     
-By fine-tuning Google's Gemma 2B model using Direct Preference Optimization (DPO) and a GDPR-specific dataset,     
-we've created a powerful tool to assist organizations with data protection queries and regulatory compliance.
+This project fine-tunes Google's Gemma 2 2B (`gemma-2-2b-it`) for English Q&A about the GDPR (General Data Protection Regulation),
+and measures whether supervised fine-tuning (SFT) and Direct Preference Optimization (DPO) improve on the base model.
 
 🔗 **Hugging Face Model:** [cycloevan/gdpr_gemma-2-2b](https://huggingface.co/cycloevan/gdpr_gemma-2-2b)
 📚 **GitHub Repository:** [seok-hee97/gdpr-gemma2](https://github.com/seok-hee97/gdpr-gemma2)
 
 ## Key Features
 
-- **GDPR Expertise:** Specialized in GDPR compliance and data protection regulations.
-- **DPO Alignment:** Utilizes Direct Preference Optimization (DPO) with Dynamic Rejection for precise alignment with GDPR principles.
+- **GDPR Focus:** Fine-tuned on English GDPR question–answer pairs.
+- **DPO with two rejection sources:** self-generated rejections from the SFT model, and targeted rejections written by an external LLM.
 - **Resource Efficient:** Implements 4-bit quantization using QLoRA for efficient training on standard hardware.
 - **Comprehensive Evaluation:** Combines ROUGE/BLEU scores with qualitative assessment via GPT-4o.
 
@@ -42,16 +42,20 @@ we've created a powerful tool to assist organizations with data protection queri
 │   ├── data_loader.py      # Multi-stage data processing
 │   ├── sft_train.py        # [Stage 1] Knowledge injection
 │   ├── generate_rejections.py # [Stage 2] Dynamic data prep (Dynamic Rejection)
+│   ├── generate_sft_data.py   # Synthetic SFT data (Upstage Solar)
+│   ├── generate_targeted_rejections.py # [Stage 2, alternative] Targeted rejections (GPT-4o-mini)
 │   ├── dpo_train.py        # [Stage 3] Preference alignment
 │   ├── inference.py        # Hybrid inference engine
 │   ├── eval.py             # ROUGE/BLEU/BertScore Evaluation
 │   ├── judge.py            # LLM-as-a-judge (GPT-4o) Assessment
 │   ├── filter_rejections.py # DPO pair quality filter (length/citation bias)
 │   ├── diagnose_prompt.py  # Prompt-format A/B diagnostic
+│   ├── push_datasets.py    # Push SFT/DPO datasets to HF Hub
 │   └── push_to_hub.py      # Merge LoRA adapter & push to HF Hub
 ├── data/                   # Dataset storage (.cache included)
 ├── models/                 # Model artifacts (Base/SFT/DPO)
 ├── eval/                   # Evaluation results and LLM-judge reports
+├── licenses/gemma/         # Gemma Terms of Use and NOTICE, uploaded with the weights
 ├── app.py                  # Streamlit Web Interface
 ├── Dockerfile              # Containerized Deployment
 └── requirements.txt        # Python dependencies
@@ -67,7 +71,7 @@ pip install -r requirements.txt
 ```
 
 ### 2. 3-Stage Training Pipeline
-To achieve industry-standard performance, follow these steps:
+Run the three stages in order:
 
 1. **Stage 1 (SFT):** Teach the model GDPR facts.
    ```bash
@@ -81,63 +85,95 @@ To achieve industry-standard performance, follow these steps:
    ```bash
    python -m src.dpo_train
    ```
+   The reference model is a frozen copy of the SFT adapter, so the first logged loss should be about 0.69.
+   An output directory that already has checkpoints is refused; pass `--resume` to continue the same run.
 
 ### 3. Evaluation & Inference
 - **Benchmark:** `python -m src.eval`
 - **Qualitative Judge:** `python -m src.judge`
 - **Web Assistant:** `streamlit run app.py`
 
-## Limitations & Future Improvements
-
-> Honest assessment of what this model does *not* do well, and the concrete next steps that would address each gap. All limitations are grounded in the evaluation results above.
-
-### Current Limitations
-- **Base model at ceiling** — `gemma-2-2b-it` already handles GDPR questions at a level that 316 Q&A samples cannot meaningfully surpass. All fine-tuned variants (SFT, DPO v1, DPO v2) match or underperform the base model on qualitative metrics at n=50.
-- **Dynamic Rejection signal quality** — Data inspection revealed that auto-generated rejections have systematic length asymmetry (rejected ~56% of chosen length) and citation density gap (1.41 vs 3.75 articles/sample), with only 9% Jaccard overlap on cited articles. In ~2/3 of inspected pairs, the "rejected" answer was not clearly worse than "chosen." DPO learns spurious "longer + more citations" signals rather than genuine accuracy.
-- **Article citation accuracy ~2.5-2.6/5** — The model occasionally hallucinates GDPR article numbers or misapplies references. This is a retrieval problem — fine-tuning cannot reliably encode 100+ GDPR articles into a 2B model from 316 samples.
-- **English only** — Trained on `sims2k/GDPR_QA_instruct_dataset` (English-only). Although `gemma-2-2b-it` is multilingual, this fine-tune is not aligned for non-English GDPR queries.
-- **Static knowledge snapshot** — Reflects the regulation text only; does not incorporate post-training EDPB guidelines, CJEU rulings, or national supervisory authority decisions.
-
-### What We Tried (Experiments Log)
-| Experiment | Hypothesis | Result |
-|---|---|---|
-| n=10 → n=50 re-evaluation | Initial n=10 results showed DPO outperforming Base; suspected noise | Confirmed: n=10 was a false positive. Base ≥ all variants at n=50 |
-| Prompt mismatch diagnosis | inference.py adds system prompt absent from training → harms fine-tuned models | Rejected: A/B test showed no meaningful difference between formats |
-| Tier 1 fix (filter + IPO + β=0.3) | Remove length/citation bias from DPO pairs, use robust loss | DPO v2 regressed further — data reduction (316→103) outweighed noise removal |
-
-### Future Directions
-- **RAG (Retrieval-Augmented Generation)** — Index GDPR article text in a vector DB and retrieve at inference time. This directly addresses article hallucination, which fine-tuning alone cannot solve. Most promising next step.
-- **Targeted negative generation** — Use GPT-4o to create controlled rejections with intentionally wrong article citations, producing a cleaner preference signal than self-generated negatives.
-- **Dataset expansion** — Augment beyond 316 samples using GPT-4o synthesis or additional legal Q&A datasets to provide more headroom for fine-tuning.
-
 ## Evaluation Results
 
-Benchmarked on DGX Spark — quantitative metrics on 100 samples, qualitative LLM-as-a-Judge (GPT-4o) on **50 samples** (re-evaluated from initial n=10 to ensure statistical reliability).
+> **Preliminary.** Read [Known issues with these results](#known-issues-with-these-results) before relying on any number below.
 
-### Quantitative (ROUGE / BLEU / BertScore)
-| Metric       | Base   | SFT        | DPO v1 | DPO v2 (Tier 1) |
-|--------------|--------|------------|--------|------------------|
-| ROUGE-L      | 0.2072 | **0.2331** | 0.2252 | 0.2165           |
-| BLEU         | 0.0838 | **0.1146** | 0.1034 | 0.1045           |
-| BertScore F1 | 0.8432 | **0.8541** | 0.8527 | 0.8486           |
+Run on DGX Spark: ROUGE / BLEU / BertScore on 100 samples, GPT-4o as judge (1–5 scale) on 50 samples.
 
-### Qualitative (LLM-as-a-Judge, GPT-4o, n=50)
-| Criterion            | Base     | SFT      | DPO v1 | DPO v2 (Tier 1) |
-|----------------------|----------|----------|--------|------------------|
-| Legal Correctness    | **3.18** | **3.18** | 3.06   | 2.86             |
-| Article Accuracy     | **2.64** | 2.52     | 2.50   | 2.50             |
-| Compliance Alignment | **3.62** | **3.62** | 3.40   | 3.18             |
-| Clarity              | 4.10     | **4.12** | 3.74   | 3.32             |
+| Model | Training |
+|---|---|
+| Base | `gemma-2-2b-it`, no fine-tuning |
+| SFT v1 | SFT on the original 316 pairs |
+| DPO v1 (published on Hugging Face) | SFT v1 + DPO on 316 self-generated rejections |
+| DPO v2 | SFT v1 + DPO on 103 filtered pairs, IPO loss, β=0.3 |
+| SFT v2 | SFT on 2,277 pairs (316 original + 1,961 synthetic) |
+| DPO v3-selfplay | SFT v2 + DPO on 316 self-generated rejections |
+| DPO v3-external | SFT v2 + DPO on 2,277 targeted rejections from GPT-4o-mini |
 
-### Interpretation
+### Quantitative (n=100)
+| Metric       | Base   | SFT v1     | DPO v1 | DPO v2 | SFT v2 | DPO v3-selfplay | DPO v3-external |
+|--------------|--------|------------|--------|--------|--------|-----------------|-----------------|
+| ROUGE-L      | 0.2072 | **0.2331** | 0.2252 | 0.2165 | 0.2289 | 0.1448          | 0.1487          |
+| BLEU         | 0.0838 | **0.1146** | 0.1034 | 0.1045 | 0.1102 | 0.0290          | 0.0645          |
+| BertScore F1 | 0.8432 | **0.8541** | 0.8527 | 0.8486 | 0.8525 | 0.8390          | 0.8236          |
 
-The base `gemma-2-2b-it` model achieves the highest (or tied-highest) scores across all qualitative criteria. Neither SFT nor DPO produces statistically significant improvements at n=50.
+### Qualitative (GPT-4o judge, n=50)
+| Criterion            | Base     | SFT v1   | DPO v1 | DPO v2 | SFT v2 | DPO v3-selfplay | DPO v3-external |
+|----------------------|----------|----------|--------|--------|--------|-----------------|-----------------|
+| Legal Correctness    | **3.18** | **3.18** | 3.06   | 2.86   | 2.96   | 1.98            | 2.50            |
+| Article Accuracy     | **2.64** | 2.52     | 2.50   | 2.50   | 2.50   | 2.06            | 2.02            |
+| Compliance Alignment | **3.62** | **3.62** | 3.40   | 3.18   | 3.48   | 2.20            | 2.94            |
+| Clarity              | 4.10     | **4.12** | 3.74   | 3.32   | 3.86   | 2.36            | 2.92            |
 
-- **SFT** improves surface-level text overlap (ROUGE/BLEU) because it directly maximizes reference-text likelihood, but adds no measurable gain on legal quality metrics.
-- **DPO v1** (standard sigmoid, β=0.1) slightly degrades all judge scores vs Base.
-- **DPO v2** (Tier 1 fix: IPO loss, β=0.3, filtered data 316→103 pairs) regresses further — the 66% data reduction outweighed the noise-reduction benefit.
+### What the results show
+- **No fine-tuned variant is measurably better than Base.** SFT v1 and SFT v2 do not differ significantly from Base on any criterion (paired permutation test, p > 0.1).
+- **DPO v1 is close to Base.** Only Clarity is lower at p < 0.05 (−0.36, p ≈ 0.04, not corrected for multiple comparisons).
+- **Both DPO v3 models are clearly worse than Base** on all four criteria (p < 0.001).
+- **DPO v3-external scored higher than DPO v3-selfplay on three of four criteria.** Article Accuracy is level (2.02 vs 2.06).
 
-This pattern is consistent with the known failure conditions of self-generated preferences (SPIN; Chen et al., 2024) on small datasets with a strong instruction-tuned base model. See *Limitations* below for the full analysis.
+### What they do not show
+- That Base is at a performance ceiling, or that fine-tuning cannot improve it.
+- That self-generated rejections fail in general, or that external rejections are the better method. Both v3 runs were affected by the training issues below.
+
+### Known issues with these results
+
+**Evaluation**
+1. **The test questions come from the training set.** `train[:100]` is part of the data used for every fine-tuned model; after the 90/10 split, about 90 of the 100 questions were trained on. This favours the fine-tuned models, so their higher ROUGE/BLEU is not evidence of generalisation.
+2. **Answers were cut off at 512 tokens.** All 100 Base answers hit the limit, against 51 for SFT v1 and 68 for DPO v1. The judge scored incomplete answers.
+3. **The Article Accuracy rubric gives 3 points to an answer that cites nothing**, which is more than any model's average. It rewards not citing.
+4. **One judge pass on 50 samples.** Judge variance was not measured.
+
+**DPO training**
+
+5. **The DPO reference was Base instead of the SFT model** in every DPO run. The training code is fixed, but the models have not been retrained.
+6. **DPO v3-selfplay was trained on two different rejection sets.** The training log and the two saved rejection files indicate that the run stopped at step 71 and continued after the rejections had been regenerated with a longer token limit.
+7. **DPO v1 rejections were cut at 256 tokens** (278 of 316 reached the limit). This explains most of the length gap between chosen and rejected answers.
+8. **DPO v3-external was over-optimised.** The log-probability of the *chosen* answers fell from −755 at step 100 to −1395 at the saved step 500, and a few outputs contain stray tokens.
+
+## Limitations & Future Improvements
+
+### Current Limitations
+- **Not better than the base model** — see the results above.
+- **Unreliable article citations** — Article Accuracy averages 2.0–2.6 out of 5 across all models, including Base. Check every citation against the regulation.
+- **English only** — the training data is English.
+- **Static knowledge** — does not cover EDPB guidelines, CJEU rulings or national authority decisions published after training.
+
+### Experiments Log
+| Experiment | Question | Result |
+|---|---|---|
+| n=10 → n=50 re-evaluation | Was DPO's lead over Base at n=10 real? | No. It disappeared at n=50 |
+| Prompt format test | Does the system prompt added at inference hurt the fine-tuned models? | No visible difference (3 questions, 2 formats, 3 models) |
+| DPO v2: filtering + IPO + β=0.3 | Does cleaner preference data help? | Scores dropped. Three changes were made at once, so the cause is unknown |
+| SFT v2: 316 → 2,277 pairs | Does more SFT data help? | No significant change |
+| DPO v3: self-generated vs external rejections | Which rejection source works better? | Inconclusive (issues 5, 6 and 8) |
+
+### Next Steps
+- Re-evaluate on the held-out [sims2k/GDPR_QA_instruct_eval_dataset](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_eval_dataset) (63 questions) with a limit of at least 1,024 tokens.
+- Retrain both DPO v3 variants with the corrected reference before comparing rejection sources.
+- Retrieval over the GDPR text is the natural approach to citation errors, but is out of scope for this project.
+
+## License
+
+The fine-tuned weights are a derivative of Gemma 2 and are subject to the [Gemma Terms of Use](licenses/gemma/GEMMA_TERMS_OF_USE.md), including the [Prohibited Use Policy](https://gemma.ai/resources/prohibited_use_policy).
 
 ---
 
@@ -153,7 +189,7 @@ This pattern is consistent with the known failure conditions of self-generated p
 
 ### Datasets
 - [sims2k/GDPR_QA_instruct_dataset (HF)](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_dataset) — primary training set
-- [sims2k/GDPR_QA_instruct_eval_dataset (HF)](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_eval_dataset) — evaluation split
+- [sims2k/GDPR_QA_instruct_eval_dataset (HF)](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_eval_dataset) — held-out evaluation set (not used yet)
 - [tamjidrahat/gdpr-dataset (GitHub)](https://github.com/tamjidrahat/gdpr-dataset)
 - [Is Your Policy Compliant? — ACM paper (2022)](https://dl.acm.org/doi/10.1145/3559613.3563195)
 

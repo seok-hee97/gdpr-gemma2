@@ -9,7 +9,9 @@ st.set_page_config(page_title="GDPR Gemma Assistant", page_icon="⚖️", layout
 st.title("⚖️ GDPR Compliance Assistant")
 st.markdown("""
 Google's **Gemma-2B-it** 모델을 기반으로 GDPR(유럽 일반 데이터 보호 규칙) 준수를 위해 특화된 AI 어시스턴트입니다.
-DPO(Direct Preference Optimization) 기법을 통해 법적 정확성과 전문성을 높였습니다.
+SFT와 DPO(Direct Preference Optimization)로 파인튜닝한 연구용 모델이며, 현재까지의 예비 평가에서는 기본 모델보다 나은 성능이 확인되지 않았습니다.
+
+답변에는 잘못된 조항 번호가 포함될 수 있으며, 법률 자문이 아닙니다.
 """)
 
 # Sidebar: Model Configuration

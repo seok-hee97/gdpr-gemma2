@@ -1,6 +1,6 @@
 ---
 library_name: transformers
-license: apache-2.0
+license: gemma
 language:
 - en
 pipeline_tag: text-generation
@@ -24,7 +24,7 @@ model-index:
       name: GDPR Q&A
     dataset:
       type: sims2k/GDPR_QA_instruct_dataset
-      name: GDPR_QA_instruct_dataset
+      name: GDPR_QA_instruct_dataset (training split, not held out)
       split: train[:100]
     metrics:
     - type: rouge
@@ -50,22 +50,20 @@ model-index:
       value: 3.74
 ---
 
-# GDPR-Gemma-2-2B — GDPR Compliance Assistant (Research Artefact)
+# GDPR-Gemma-2-2B — GDPR Q&A (Research Artefact)
 
-A specialized fine-tune of **`google/gemma-2-2b-it`** for English GDPR
-(General Data Protection Regulation) Q&A. The model is aligned with expert
-GDPR answers via a **3-stage pipeline** — Supervised Fine-Tuning, Dynamic
-Rejection sampling, and Direct Preference Optimization (DPO) — using QLoRA
-for resource-friendly training.
+A fine-tune of **`google/gemma-2-2b-it`** for English GDPR (General Data
+Protection Regulation) Q&A, trained in three stages: Supervised Fine-Tuning,
+Dynamic Rejection sampling, and Direct Preference Optimization (DPO), using
+QLoRA.
 
-> **Honest Positioning (2026-04-19)**: This model is released as a
-> **reproducibility / research artefact** of a full 3-stage GDPR alignment
-> pipeline. Rigorous n=50 GPT-4o evaluation across 7 configurations found
-> that **no fine-tuned variant exceeds the base `gemma-2-2b-it` on any
-> qualitative criterion** (ceiling effect). The artefact is valuable for
-> studying pipeline mechanics, not for production deployment where the base
-> model is an equal or better choice. See the [Evaluation](#evaluation) and
-> [Limitations](#limitations--risks) sections for the full picture.
+> **Not better than the base model.** In our evaluation this model did not
+> outperform `gemma-2-2b-it` on any answer-quality criterion. It is released to
+> document the training pipeline; for GDPR questions, use the base model
+> instead.
+>
+> **The results are preliminary.** The evaluation and the DPO stage both have
+> known problems, listed under [Known issues](#known-issues).
 
 > **Disclaimer**: This model provides informational guidance only and **does
 > not constitute legal advice**. Always consult a qualified legal
@@ -90,12 +88,8 @@ for resource-friendly training.
 | Stage | Goal | Method |
 |---|---|---|
 | 1. SFT | Inject GDPR domain knowledge | QLoRA SFT on expert Q&A |
-| 2. Dynamic Rejection | Build *realistic* preference pairs | Sample SFT outputs (T=0.9) as `rejected`; expert answer = `chosen` |
-| 3. DPO | Align preferences toward expert answers | DPO on top of SFT adapter (β=0.1) |
-
-This pipeline is more faithful than naive DPO because Stage 2 produces
-rejection candidates that match the model's *actual* failure modes, rather
-than synthetic or generic wrong answers.
+| 2. Dynamic Rejection | Build preference pairs | Sample SFT outputs (T=0.9, max 256 tokens) as `rejected`; dataset answer = `chosen` |
+| 3. DPO | Align preferences toward the dataset answers | DPO on top of the SFT adapter (β=0.1) |
 
 ---
 
@@ -118,10 +112,10 @@ than synthetic or generic wrong answers.
 
 ## Evaluation
 
-Quantitative on 100 samples from `sims2k/GDPR_QA_instruct_dataset`;
-qualitative via GPT-4o LLM-as-a-Judge on **50 samples** (1–5 scale). An
-earlier n=10 evaluation suggested DPO exceeded Base; that finding did not
-hold under n=50 and was retracted.
+Quantitative metrics on 100 samples from `sims2k/GDPR_QA_instruct_dataset`;
+answer quality scored by GPT-4o on 50 of them (1–5 scale). An earlier n=10
+evaluation suggested DPO exceeded Base; that did not hold at n=50 and was
+retracted.
 
 ### Quantitative (ROUGE / BLEU / BertScore F1, n=100)
 
@@ -140,30 +134,35 @@ hold under n=50 and was retracted.
 | Compliance Alignment  | **3.62** | **3.62** | 3.40                 |
 | Clarity               | 4.10     | **4.12** | 3.74                 |
 
-### What the n=50 evaluation shows
+### What the evaluation shows
 
-- **Base is at ceiling for this task + data regime.** The DPO model
-  (published here) is slightly **below** Base on all four qualitative
-  criteria. SFT is at parity with Base.
-- **Surface-overlap metrics (ROUGE/BLEU/BertScore) are not discriminative**
-  for this task — SFT tops them because it directly maximizes reference-text
-  likelihood, but this does not translate to substantive quality.
-- A broader Phase 5 comparison (including an SFT trained on 2,277 samples
-  and two Phase-5 DPO variants using 2,277 targeted rejections vs 316
-  self-play rejections) confirmed the same pattern: no fine-tuned variant
-  exceeds Base. See `AGENTS.md` in the source repository for the 7-way
-  comparison table and Phase 5 research-question answers.
+- **No measurable improvement over Base.** SFT and Base do not differ
+  significantly on any criterion. The DPO model scores lower than Base on all
+  four, but only Clarity reaches p < 0.05 (−0.36, p ≈ 0.04, paired permutation
+  test, not corrected for multiple comparisons).
+- **The higher ROUGE/BLEU/BertScore is not evidence of better answers.** Most of
+  the test questions were in the training data (issue 1 below).
 
-### When to prefer DPO (this model) vs Base
+These results do not show that Base is at a performance ceiling, or that
+fine-tuning or self-generated rejections cannot work for this task.
 
-- **Prefer DPO** when you value slightly higher surface-level agreement with
-  the reference dataset style (ROUGE-L 0.225 vs Base 0.207) and want a
-  model that is aware of the 3-stage pipeline it was trained with — e.g.,
-  for reproducing or studying the pipeline.
-- **Prefer Base (`google/gemma-2-2b-it`)** when you only care about
-  answer quality on open-ended GDPR Q&A — it matches or beats DPO on every
-  qualitative criterion (Legal Correctness, Article Accuracy, Compliance,
-  Clarity) at n=50.
+### Known issues
+
+1. **Test questions overlap with training data.** The 100 samples come from the
+   dataset used for training; after the 90/10 split, about 90 of them were
+   trained on. This favours the fine-tuned models.
+2. **Answers were cut off at 512 tokens.** This affected all 100 Base answers,
+   51 SFT answers and 68 DPO answers, so incomplete answers were scored.
+3. **The Article Accuracy rubric gives 3 points to an answer that cites
+   nothing**, which is more than any model's average.
+4. **The DPO reference was the base model instead of the SFT model.** The DPO
+   loss was therefore already near zero (0.006) at the first logged step. The
+   training code has been fixed, but these weights have not been retrained.
+5. **Rejected answers were cut at 256 tokens** (278 of 316 reached the limit),
+   so length alone often separates chosen from rejected answers.
+
+The [GitHub README](https://github.com/seok-hee97/gdpr-gemma2#evaluation-results)
+compares all seven configurations, including later runs on 2,277 samples.
 
 ---
 
@@ -203,8 +202,8 @@ def ask_gdpr(question: str, max_new_tokens: int = 512) -> str:
         top_p=0.2,
         pad_token_id=tokenizer.eos_token_id,
     )
-    text = tokenizer.decode(outputs[0], skip_special_tokens=True)
-    return text.split("model")[-1].strip() if "model" in text else text
+    new_tokens = outputs[0][inputs["input_ids"].shape[1]:]
+    return tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
 
 print(ask_gdpr("What are the main principles of GDPR?"))
 ```
@@ -222,9 +221,8 @@ print(ask_gdpr("What are the main principles of GDPR?"))
 
 ## Limitations & Risks
 
-- **Does not exceed Base**: n=50 GPT-4o evaluation shows this DPO model is
-  **below `gemma-2-2b-it` on every qualitative criterion**. Do not deploy
-  this model in a setting where the base model is available and sufficient.
+- **Does not exceed Base**: see [Evaluation](#evaluation). Do not deploy this
+  model where the base model is available.
 - **Snapshot of the regulation**: Trained on a static GDPR Q&A dataset;
   does not reflect post-training case law (CJEU rulings, EDPB guidelines)
   or national supervisory authority decisions.
@@ -233,10 +231,9 @@ print(ask_gdpr("What are the main principles of GDPR?"))
 - **Article-citation accuracy**: Average 2.50/5 (vs Base 2.64/5) — the
   model occasionally cites incorrect or non-existent article numbers.
   Always verify citations against the official GDPR text.
-- **Small-data DPO failure mode**: DPO was trained on 316 self-generated
-  preference pairs. Below the documented viability threshold (≈5k pairs for
-  a 2B model), DPO gradient noise dominates signal and can regress a
-  well-tuned base model. This release documents that failure empirically.
+- **Flawed DPO stage**: trained on 316 self-generated preference pairs with the
+  wrong reference model and truncated rejections (see
+  [Known issues](#known-issues)).
 - **Hallucination**: As with any LLM, it can fabricate plausible-looking
   legal references. Treat outputs as drafts, not authoritative sources.
 
@@ -247,18 +244,29 @@ protection. Errors in legal interpretation may cause organisations to
 mishandle personal data or mislead data subjects. Use only as a
 decision-support tool, never as the sole basis for compliance actions.
 
+## License
+
+This model is a modified version of `google/gemma-2-2b-it`: it was fine-tuned and
+the resulting adapter was merged into the base weights.
+
+Gemma is provided under and subject to the Gemma Terms of Use found at
+[gemma.ai/resources/terms](https://gemma.ai/resources/terms). A copy is included
+in this repository as `GEMMA_TERMS_OF_USE.md`, together with a `NOTICE` file.
+By using or redistributing this model you agree to those terms, including the use
+restrictions in Section 3.2 and the
+[Gemma Prohibited Use Policy](https://gemma.ai/resources/prohibited_use_policy).
+
 ## Citation
 
 ```bibtex
 @misc{gdpr_gemma_2_2b_2026,
-  title  = {GDPR-Gemma-2-2B: A 3-Stage Aligned GDPR Compliance Assistant
-            (Reproducibility Artefact with Documented Ceiling Effect)},
+  title  = {GDPR-Gemma-2-2B: A 3-Stage Fine-Tune of Gemma 2 for GDPR Q&A
+            (Research Artefact)},
   author = {seok-hee97},
   year   = {2026},
   howpublished = {Hugging Face Model Hub},
   url    = {https://huggingface.co/cycloevan/gdpr_gemma-2-2b},
-  note   = {n=50 GPT-4o evaluation across 7 configurations; base model
-            gemma-2-2b-it is at ceiling, fine-tuned variants do not exceed
-            Base. See repository AGENTS.md for the full Phase 5 study.}
+  note   = {Preliminary evaluation; does not outperform the base model
+            gemma-2-2b-it. See the model card for known issues.}
 }
 ```
