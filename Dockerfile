@@ -16,8 +16,10 @@ RUN pip install --no-cache-dir rouge_score evaluate tqdm pandas
 # 프로젝트 코드 복사
 COPY . .
 
-# 모델 폴더는 용량이 크므로 볼륨 마운트를 권장하지만, 
-# 필요한 경우 COPY gdpr_gemma_2b ./gdpr_gemma_2b 를 수행할 수 있습니다.
+# .env, models/, data/, eval/ 은 .dockerignore 로 이미지에서 제외되므로 실행 시 마운트합니다:
+#   docker run --gpus all \
+#     -v "$PWD/.env:/app/.env:ro" -v "$PWD/models:/app/models" \
+#     -v "$PWD/data:/app/data" -v "$PWD/eval:/app/eval" <image>
 
 # 실행 권한 부여
 RUN chmod +x src/*.py
