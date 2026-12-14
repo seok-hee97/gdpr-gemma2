@@ -1,4 +1,8 @@
 import argparse
+import functools
+import hashlib
+import json
+import os
 import torch
 
 # PyTorch 2.6 changed torch.load default to weights_only=True, which breaks
@@ -22,7 +26,81 @@ from trl import DPOTrainer
 from datasets import load_dataset
 from . import config
 
+REFERENCE_ADAPTER = "reference"
+RUN_CONFIG_NAME = "run_config.json"
+
+
+def _sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _build_run_config(args):
+    """Everything that must be unchanged for a resumed run to be the same run."""
+    return {
+        "dataset_sha256": _sha256(args.dataset_path),
+        "sft_adapter_sha256": _sha256(
+            os.path.join(args.sft_model_path, "adapter_model.safetensors")
+        ),
+        "dpo_reference": "sft_adapter",
+        "beta": args.beta,
+        "loss_type": args.loss_type,
+        "learning_rate": args.learning_rate,
+        "epochs": args.epochs,
+        "batch_size": args.batch_size,
+        "gradient_accumulation_steps": args.gradient_accumulation_steps,
+        "max_prompt_length": config.MAX_PROMPT_LENGTH,
+        "max_length": config.MAX_LENGTH,
+    }
+
+
+def prepare_output_dir(args):
+    """Validate output_dir before any model is loaded. Returns True when resuming.
+
+    Checkpoints are never picked up implicitly: an earlier run was silently
+    continued on a regenerated dataset because its output_dir was reused.
+    """
+    has_checkpoint = os.path.isdir(args.output_dir) and any(
+        d.startswith("checkpoint-") for d in os.listdir(args.output_dir)
+    )
+    run_config = _build_run_config(args)
+    run_config_path = os.path.join(args.output_dir, RUN_CONFIG_NAME)
+
+    if not args.resume:
+        if has_checkpoint:
+            raise FileExistsError(
+                f"{args.output_dir} already contains checkpoints. Pass --resume to "
+                f"continue that run, or use a new --output_dir."
+            )
+        os.makedirs(args.output_dir, exist_ok=True)
+        with open(run_config_path, "w", encoding="utf-8") as f:
+            json.dump(run_config, f, indent=2)
+        return False
+
+    if not has_checkpoint:
+        raise FileNotFoundError(f"--resume given, but no checkpoint in {args.output_dir}.")
+    if not os.path.isfile(run_config_path):
+        raise FileNotFoundError(
+            f"{run_config_path} is missing, so the checkpoint cannot be matched to this "
+            f"dataset and these settings. Start over with a new --output_dir."
+        )
+    with open(run_config_path, encoding="utf-8") as f:
+        saved = json.load(f)
+    changed = sorted(
+        k for k in saved.keys() | run_config.keys() if saved.get(k) != run_config.get(k)
+    )
+    if changed:
+        raise ValueError(
+            "Cannot resume: these differ from the original run: " + ", ".join(changed)
+        )
+    return True
+
+
 def train_dpo(args):
+    resume = prepare_output_dir(args)
     set_seed(42)
     config.ensure_base_model()
 
@@ -76,6 +154,17 @@ def train_dpo(args):
     print(f"Loading SFT adapter from {args.sft_model_path} as a starting point for DPO...")
     model = PeftModel.from_pretrained(base_model, args.sft_model_path, is_trainable=True)
 
+    # DPO reference = frozen copy of the SFT adapter. Without a reference adapter,
+    # TRL disables all adapters for the reference pass, i.e. it uses the *Base* model.
+    # Sanity check: the first logged loss should be ~0.69 (sigmoid), rewards/* ~0.
+    model.load_adapter(args.sft_model_path, adapter_name=REFERENCE_ADAPTER, is_trainable=False)
+    model.set_adapter("default")
+    # Save only the trained adapter. If the reference were saved too, the HF Trainer
+    # would resume from that subfolder and leave "default" at its SFT weights.
+    model.save_pretrained = functools.partial(
+        model.save_pretrained, selected_adapters=["default"]
+    )
+
     # [필수] Gradient checkpointing 호환 설정
     model.config.use_cache = False              # use_cache와 gradient checkpointing은 충돌
     model.enable_input_require_grads()           # quantized + PEFT 모델에서 gradient checkpointing 작동에 필수
@@ -121,15 +210,13 @@ def train_dpo(args):
         tokenizer=tokenizer,
         beta=args.beta,
         loss_type=args.loss_type,
+        model_adapter_name="default",
+        ref_adapter_name=REFERENCE_ADAPTER,
         max_prompt_length=config.MAX_PROMPT_LENGTH,
         max_length=config.MAX_LENGTH,
     )
 
     print(f"Starting Stage 3: DPO Alignment with {len(train_dataset)} train and {len(eval_dataset)} eval samples...")
-    import os
-    resume = os.path.isdir(args.output_dir) and any(
-        d.startswith("checkpoint-") for d in os.listdir(args.output_dir)
-    )
     trainer.train(resume_from_checkpoint=resume)
 
     print(f"Saving final DPO model to {args.output_dir}...")
@@ -154,6 +241,12 @@ if __name__ == "__main__":
         default=config.DPO_LOSS_TYPE,
         choices=["sigmoid", "ipo", "hinge", "kto_pair"],
         help="DPO loss variant (default from config.DPO_LOSS_TYPE — currently 'sigmoid').",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Continue from the last checkpoint in --output_dir. Refused if the dataset, "
+             "SFT adapter or hyperparameters differ from the original run.",
     )
     args = parser.parse_args()
     train_dpo(args)
