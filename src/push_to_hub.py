@@ -2,6 +2,9 @@
 Merge a LoRA/QLoRA adapter into the base Gemma-2-2B-it weights and push the
 full (merged) model + tokenizer + model card to the Hugging Face Hub.
 
+The Gemma Terms of Use (Section 3.1) require a NOTICE file and a copy of the terms
+to accompany distributed derivatives, so both are uploaded with the weights.
+
 Usage:
     huggingface-cli login   # once
     python -m src.push_to_hub \
@@ -18,6 +21,10 @@ from huggingface_hub import HfApi, create_repo
 from . import config
 
 
+GEMMA_LICENSE_DIR = os.path.join(config.PROJECT_ROOT, "licenses", "gemma")
+GEMMA_LICENSE_FILES = ("NOTICE", "GEMMA_TERMS_OF_USE.md")
+
+
 def merge_and_push(args):
     # 0) Sanity checks
     if not os.path.isdir(args.adapter_path):
@@ -26,6 +33,11 @@ def merge_and_push(args):
         raise FileNotFoundError(
             f"adapter_config.json missing in {args.adapter_path}"
         )
+    for name in GEMMA_LICENSE_FILES:
+        if not os.path.isfile(os.path.join(GEMMA_LICENSE_DIR, name)):
+            raise FileNotFoundError(
+                f"{name} missing in {GEMMA_LICENSE_DIR} (required by the Gemma Terms of Use)"
+            )
 
     # 1) Ensure base model is local (avoids re-downloading from Hub)
     config.ensure_base_model()
@@ -66,6 +78,15 @@ def merge_and_push(args):
     commit_msg = args.commit_message or (
         "Update: merged DPO adapter (3-stage SFT -> Dynamic Rejection -> DPO)"
     )
+
+    # License files go first so the weights are never public without them
+    for name in GEMMA_LICENSE_FILES:
+        api.upload_file(
+            path_or_fileobj=os.path.join(GEMMA_LICENSE_DIR, name),
+            path_in_repo=name,
+            repo_id=args.repo_id,
+            commit_message=f"docs: add Gemma {name}",
+        )
 
     print(f"[5/5] Pushing merged model + tokenizer to {args.repo_id}")
     model.push_to_hub(
