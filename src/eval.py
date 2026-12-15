@@ -16,6 +16,7 @@ import pandas as pd
 from tqdm import tqdm
 
 from . import config
+from .prompts import question_text
 
 HELD_OUT_DATASET = "sims2k/GDPR_QA_instruct_eval_dataset"
 TRAINING_DATASET = "sims2k/GDPR_QA_instruct_dataset"
@@ -72,14 +73,13 @@ def build_settings(args, model_path, dataset):
         "temperature": TEMPERATURE,
         "top_p": TOP_P,
         # Earlier runs (before 2026-12-15) sent "<bos><bos>..." because the pipeline added a second <bos>
-        "prompt_bos": "single",
+        "prompt_bos": args.prompt_bos,
+        "prompt_format": args.prompt_format,
     }
 
 
 def build_prompt(example):
-    instruction = example["instruction"]
-    input_text = example.get("input") or ""
-    return f"{instruction}\n\n{input_text}".strip()
+    return question_text(example["instruction"], example.get("input"))
 
 
 def prepare_output(args, output_path, settings):
@@ -106,6 +106,8 @@ def prepare_output(args, output_path, settings):
         )
     with open(run_path) as f:
         saved = json.load(f)["settings"]
+    # Runs made before prompt_format was recorded used the system prompt
+    saved.setdefault("prompt_format", "system")
     diff = {k: (saved.get(k), v) for k, v in settings.items() if saved.get(k) != v}
     if diff:
         lines = "\n".join(f"  {k}: saved={a!r} now={b!r}" for k, (a, b) in diff.items())
@@ -160,7 +162,8 @@ def run_evaluation(args):
     print(f"{len(done)} of {len(dataset)} already answered, {len(todo)} to generate.")
 
     if todo:
-        infer = GDPRInference(model_path=model_path)
+        infer = GDPRInference(model_path=model_path, prompt_bos=args.prompt_bos,
+                              prompt_format=args.prompt_format)
         for i in tqdm(todo):
             example = dataset[i]
             prompt = build_prompt(example)
@@ -234,6 +237,12 @@ if __name__ == "__main__":
                         help="Continue an existing output CSV made with the same settings")
     parser.add_argument("--limit", type=int, default=None,
                         help="Only answer questions with id < LIMIT (for a quick check)")
+    parser.add_argument("--prompt_bos", choices=["single", "double"], default="single",
+                        help="double: send '<bos><bos>' as the models trained before 2026-12-16 saw "
+                             "in training (comparison runs only; single is correct)")
+    parser.add_argument("--prompt_format", choices=["system", "question"], default="system",
+                        help="question: the bare question, as the models trained before 2026-12-16 "
+                             "saw in training (comparison runs only); see src/prompts.py")
 
     args = parser.parse_args()
     run_evaluation(args)

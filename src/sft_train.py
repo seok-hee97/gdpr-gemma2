@@ -23,7 +23,7 @@ def train_sft(args):
     full_dataset = get_gdpr_dataset(
         tokenizer, stage="sft", local_path=args.local_path
     )
-    dataset_split = full_dataset.train_test_split(test_size=0.1)
+    dataset_split = full_dataset.train_test_split(test_size=0.1, seed=42)
     train_dataset = dataset_split["train"]
     eval_dataset = dataset_split["test"]
 
@@ -89,6 +89,8 @@ def train_sft(args):
         peft_config=peft_config,
         dataset_text_field="text",
         max_seq_length=config.MAX_LENGTH,
+        # The chat template already starts with <bos>; TRL's default would add a second one
+        dataset_kwargs={"add_special_tokens": False},
         tokenizer=tokenizer,
         args=training_args,
     )

@@ -25,6 +25,10 @@ from peft import PeftModel
 from trl import DPOTrainer
 from datasets import load_dataset
 from . import config
+from .prompts import question_text, user_message
+
+# Gemma 2's chat template closes the model turn with this, and SFT learns to emit it
+ANSWER_END = "<end_of_turn>\n"
 
 REFERENCE_ADAPTER = "reference"
 RUN_CONFIG_NAME = "run_config.json"
@@ -54,6 +58,9 @@ def _build_run_config(args):
         "gradient_accumulation_steps": args.gradient_accumulation_steps,
         "max_prompt_length": config.MAX_PROMPT_LENGTH,
         "max_length": config.MAX_LENGTH,
+        "prompt_bos": "single",
+        "prompt_format": "system",
+        "answer_end": ANSWER_END,
     }
 
 
@@ -113,13 +120,25 @@ def train_dpo(args):
     print(f"Loading dynamic dataset from {args.dataset_path}")
     dataset = load_dataset("json", data_files=args.dataset_path, split="train")
 
+    # Pairs whose rejected answer equals the chosen one carry no preference signal
+    before = len(dataset)
+    dataset = dataset.filter(lambda ex: ex["output"].split() != ex["rejected"].split())
+    if len(dataset) < before:
+        print(f"Dropped {before - len(dataset)} pairs where rejected equals chosen.")
+
     def format_dpo(example):
-        messages = [{"role": "user", "content": f"{example['instruction']}\n\n{example['input']}"}]
+        # Same user message as in SFT, rejection generation and inference (prompts.py)
+        content = user_message(question_text(example['instruction'], example.get('input')))
+        messages = [{"role": "user", "content": content}]
         prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        # TRL 0.8.6 prepends bos_token_id itself; drop the template's <bos> so there is one
+        if tokenizer.bos_token and prompt.startswith(tokenizer.bos_token):
+            prompt = prompt[len(tokenizer.bos_token):]
+        # End each answer as SFT and the chat template do; TRL 0.8.6 then appends <eos>
         return {
             "prompt": prompt,
-            "chosen": example['output'],
-            "rejected": example['rejected'],
+            "chosen": example['output'] + ANSWER_END,
+            "rejected": example['rejected'] + ANSWER_END,
         }
     
     dataset = dataset.map(format_dpo, remove_columns=dataset.column_names)

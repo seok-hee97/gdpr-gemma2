@@ -1,9 +1,8 @@
 from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig, pipeline
 from peft import PeftModel
 from . import config
+from .prompts import SYSTEM_PROMPT, user_message  # noqa: F401  (SYSTEM_PROMPT kept for importers)
 import os
-
-SYSTEM_PROMPT = "You are a professional GDPR compliance assistant. Provide accurate, legal, and clear guidance based on the General Data Protection Regulation."
 
 
 def resolve_model_path(model_path):
@@ -16,11 +15,19 @@ def resolve_model_path(model_path):
 
 
 class GDPRInference:
-    def __init__(self, model_path="dpo"):
+    def __init__(self, model_path="dpo", prompt_bos="single", prompt_format="system"):
         """
         model_path: "base", "sft", "dpo" 중 선택하거나 특정 경로 입력
+        prompt_bos: "single" (correct) or "double", the "<bos><bos>" prompts the models
+            trained before 2026-12-16 saw; generate_with_stats() only, for comparison runs
+        prompt_format: see prompts.user_message(); "question" only for comparison runs
         """
+        if prompt_bos not in ("single", "double"):
+            raise ValueError(f"prompt_bos must be 'single' or 'double', not {prompt_bos!r}")
+        user_message("", prompt_format)  # validate
         self.model_name = resolve_model_path(model_path)
+        self.prompt_bos = prompt_bos
+        self.prompt_format = prompt_format
 
         print(f"Initializing Inference Engine for path: {self.model_name}")
         config.ensure_base_model()
@@ -69,9 +76,7 @@ class GDPRInference:
         )
 
     def format_prompt(self, prompt):
-        # Gemma-2 has no system role, so the system prompt goes into the user message
-        full_user_content = f"{SYSTEM_PROMPT}\n\nQuestion: {prompt}"
-        messages = [{"role": "user", "content": full_user_content}]
+        messages = [{"role": "user", "content": user_message(prompt, self.prompt_format)}]
         return self.tokenizer.apply_chat_template(
             messages,
             add_generation_prompt=True,
@@ -82,6 +87,8 @@ class GDPRInference:
         """Same generation as generate(), plus the number of new tokens and whether
         the answer was cut off at max_new_tokens."""
         formatted_prompt = self.format_prompt(prompt)
+        # The chat template already starts with <bos>; adding special tokens gives a second one
+        add_special = self.prompt_bos == "double"
         outputs = self.pipe(
             formatted_prompt,
             max_new_tokens=max_new_tokens,
@@ -90,10 +97,10 @@ class GDPRInference:
             top_p=top_p,
             truncation=True,
             pad_token_id=self.tokenizer.eos_token_id,
-            add_special_tokens=False,  # the chat template already starts with <bos>
+            add_special_tokens=add_special,
             return_tensors=True,
         )
-        prompt_ids = self.tokenizer(formatted_prompt, add_special_tokens=False)["input_ids"]
+        prompt_ids = self.tokenizer(formatted_prompt, add_special_tokens=add_special)["input_ids"]
         all_ids = [int(t) for t in outputs[0]["generated_token_ids"]]
         if all_ids[:len(prompt_ids)] != prompt_ids:
             raise RuntimeError("Generated sequence does not start with the prompt tokens")
