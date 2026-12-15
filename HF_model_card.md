@@ -23,31 +23,31 @@ model-index:
       type: text-generation
       name: GDPR Q&A
     dataset:
-      type: sims2k/GDPR_QA_instruct_dataset
-      name: GDPR_QA_instruct_dataset (training split, not held out)
-      split: train[:100]
+      type: sims2k/GDPR_QA_instruct_eval_dataset
+      name: GDPR_QA_instruct_eval_dataset (held out, 63 questions)
+      split: train
     metrics:
     - type: rouge
       name: ROUGE-L
-      value: 0.2252
+      value: 0.1684
     - type: bleu
       name: BLEU
-      value: 0.1034
+      value: 0.0756
     - type: bertscore
-      name: BertScore F1
-      value: 0.8527
+      name: BERTScore F1
+      value: 0.8373
     - type: llm_judge
-      name: Legal Correctness (GPT-4o, n=50)
-      value: 3.06
+      name: Legal Correctness (GPT-4o, 1-5)
+      value: 2.25
     - type: llm_judge
-      name: Article Accuracy (GPT-4o, n=50)
-      value: 2.50
+      name: Article Accuracy (GPT-4o, 1-5)
+      value: 1.75
     - type: llm_judge
-      name: Compliance Alignment (GPT-4o, n=50)
-      value: 3.40
+      name: Compliance Alignment (GPT-4o, 1-5)
+      value: 2.51
     - type: llm_judge
-      name: Clarity (GPT-4o, n=50)
-      value: 3.74
+      name: Clarity (GPT-4o, 1-5)
+      value: 2.60
 ---
 
 # GDPR-Gemma-2-2B — GDPR Q&A (Research Artefact)
@@ -57,13 +57,14 @@ Protection Regulation) Q&A, trained in three stages: Supervised Fine-Tuning,
 Dynamic Rejection sampling, and Direct Preference Optimization (DPO), using
 QLoRA.
 
-> **Not better than the base model.** In our evaluation this model did not
-> outperform `gemma-2-2b-it` on any answer-quality criterion. It is released to
-> document the training pipeline; for GDPR questions, use the base model
-> instead.
+> **Worse than the base model.** On 63 held-out GDPR questions this model
+> scores below `gemma-2-2b-it` on every answer-quality criterion, and in more
+> than half of its answers it repeats a phrase until the length limit. It is
+> released to document the training pipeline; for GDPR questions, use the base
+> model instead.
 >
-> **The results are preliminary.** The evaluation and the DPO stage both have
-> known problems, listed under [Known issues](#known-issues).
+> The training had known problems, listed under [Known issues](#known-issues).
+> They are fixed in the code, but this model has not been retrained.
 
 > **Disclaimer**: This model provides informational guidance only and **does
 > not constitute legal advice**. Always consult a qualified legal
@@ -112,57 +113,72 @@ QLoRA.
 
 ## Evaluation
 
-Quantitative metrics on 100 samples from `sims2k/GDPR_QA_instruct_dataset`;
-answer quality scored by GPT-4o on 50 of them (1–5 scale). An earlier n=10
-evaluation suggested DPO exceeded Base; that did not hold at n=50 and was
-retracted.
+63 questions from
+[`sims2k/GDPR_QA_instruct_eval_dataset`](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_eval_dataset),
+none of which are in the training data. Up to 1,536 new tokens, temperature
+0.1, top_p 0.2, one `<bos>` token. Every answer was scored by GPT-4o
+(`gpt-4o-2024-08-06`, temperature 0, 1–5 scale). The models were evaluated as
+LoRA adapters on the 4-bit base model; the weights published here are the same
+adapter merged into the bf16 base.
 
-### Quantitative (ROUGE / BLEU / BertScore F1, n=100)
+### Answer quality (GPT-4o judge, 1–5, n=63)
 
-| Metric        | Base   | SFT        | **DPO (this model)** |
-|---------------|--------|------------|----------------------|
-| ROUGE-L       | 0.2072 | **0.2331** | 0.2252               |
-| BLEU          | 0.0838 | **0.1146** | 0.1034               |
-| BertScore F1  | 0.8432 | **0.8541** | 0.8527               |
+| Criterion             | Base     | SFT  | **DPO (this model)** |
+|-----------------------|----------|------|----------------------|
+| Legal Correctness     | **2.98** | 2.70 | 2.25                 |
+| Article Accuracy      | **2.45** | 2.15 | 1.75                 |
+| Compliance Alignment  | **3.54** | 3.02 | 2.51                 |
+| Clarity               | **4.16** | 3.59 | 2.60                 |
 
-### Qualitative (GPT-4o Judge, 1–5, n=50)
+This model scores below Base on all four criteria (paired permutation test,
+p < 0.001 for each). The SFT model it was built on also scores below Base on
+all four (p ≤ 0.03).
 
-| Criterion             | Base     | SFT      | **DPO (this model)** |
-|-----------------------|----------|----------|----------------------|
-| Legal Correctness     | **3.18** | **3.18** | 3.06                 |
-| Article Accuracy      | **2.64** | 2.52     | 2.50                 |
-| Compliance Alignment  | **3.62** | **3.62** | 3.40                 |
-| Clarity               | 4.10     | **4.12** | 3.74                 |
+### Automatic metrics and answer behaviour (n=63)
+
+| | Base | SFT | **DPO (this model)** |
+|---|---|---|---|
+| ROUGE-L | 0.190 | 0.207 | 0.168 |
+| BLEU | 0.093 | 0.131 | 0.076 |
+| BERTScore F1 | 0.847 | 0.849 | 0.837 |
+| Answers cut off at 1,536 tokens | 3 | 9 | 41 |
+| Answers that repeat themselves | 4 | 14 | 37 |
+| Answers citing an article number above 99 | 0 | 1 | 14 |
+
+An answer "repeats itself" when some 6-word sequence occurs 10 or more times.
+The GDPR has 99 articles, so a higher number is invented.
 
 ### What the evaluation shows
 
-- **No measurable improvement over Base.** SFT and Base do not differ
-  significantly on any criterion. The DPO model scores lower than Base on all
-  four, but only Clarity reaches p < 0.05 (−0.36, p ≈ 0.04, paired permutation
-  test, not corrected for multiple comparisons).
-- **The higher ROUGE/BLEU/BertScore is not evidence of better answers.** Most of
-  the test questions were in the training data (issue 1 below).
-
-These results do not show that Base is at a performance ceiling, or that
-fine-tuning or self-generated rejections cannot work for this task.
+- **This model is worse than Base on unseen GDPR questions.** The most visible
+  failure is repetition: in 37 of 63 answers it repeats a phrase until the
+  token limit, often with rising or invented article numbers ("Article
+  82(133), Article 82(134), …").
+- **Its answers that do not repeat are closer to Base**, but still score lower
+  on the questions we can compare.
+- An earlier evaluation of this model on questions from its training data,
+  with answers cut at 512 tokens, found it close to Base. That evaluation
+  favoured the fine-tuned models and is superseded.
 
 ### Known issues
 
-1. **Test questions overlap with training data.** The 100 samples come from the
-   dataset used for training; after the 90/10 split, about 90 of them were
-   trained on. This favours the fine-tuned models.
-2. **Answers were cut off at 512 tokens.** This affected all 100 Base answers,
-   51 SFT answers and 68 DPO answers, so incomplete answers were scored.
-3. **The Article Accuracy rubric gives 3 points to an answer that cites
-   nothing**, which is more than any model's average.
-4. **The DPO reference was the base model instead of the SFT model.** The DPO
-   loss was therefore already near zero (0.006) at the first logged step. The
-   training code has been fixed, but these weights have not been retrained.
-5. **Rejected answers were cut at 256 tokens** (278 of 316 reached the limit),
+1. **The DPO reference was the base model instead of the SFT model.** The DPO
+   loss was therefore already near zero (0.006) at the first logged step.
+2. **Rejected answers were cut at 256 tokens** (278 of 316 reached the limit),
    so length alone often separates chosen from rejected answers.
+3. **Every training prompt started with two `<bos>` tokens**, because the chat
+   template and the tokenizer each added one.
+4. **The training prompt differs from the one used here.** Training sent the
+   bare question; the evaluation (and the Quickstart below) send the system
+   prompt, then `Question: …`. Evaluated again in its training format (two
+   `<bos>`, bare question), this model scores about the same (2.37 / 1.68 /
+   2.67 / 2.79, against 2.25 / 1.75 / 2.51 / 2.60) and is still below Base on
+   all four criteria, so the difference in format does not explain the gap.
 
-The [GitHub README](https://github.com/seok-hee97/gdpr-gemma2#evaluation-results)
-compares all seven configurations, including later runs on 2,277 samples.
+The training code has been fixed for all four, but these weights have not
+been retrained. The
+[GitHub README](https://github.com/seok-hee97/gdpr-gemma2#evaluation-results)
+has the full comparison and the list of issues.
 
 ---
 
@@ -193,7 +209,8 @@ def ask_gdpr(question: str, max_new_tokens: int = 512) -> str:
     prompt = tokenizer.apply_chat_template(
         messages, tokenize=False, add_generation_prompt=True
     )
-    inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
+    # The chat template already starts with <bos>; do not add a second one.
+    inputs = tokenizer(prompt, return_tensors="pt", add_special_tokens=False).to(model.device)
     outputs = model.generate(
         **inputs,
         max_new_tokens=max_new_tokens,
@@ -221,16 +238,18 @@ print(ask_gdpr("What are the main principles of GDPR?"))
 
 ## Limitations & Risks
 
-- **Does not exceed Base**: see [Evaluation](#evaluation). Do not deploy this
+- **Worse than Base**: see [Evaluation](#evaluation). Do not deploy this
   model where the base model is available.
+- **Repetition**: more than half of its answers repeat a phrase until the
+  length limit.
 - **Snapshot of the regulation**: Trained on a static GDPR Q&A dataset;
   does not reflect post-training case law (CJEU rulings, EDPB guidelines)
   or national supervisory authority decisions.
 - **English only**: No multilingual coverage; legal language outside English
   may degrade significantly.
-- **Article-citation accuracy**: Average 2.50/5 (vs Base 2.64/5) — the
-  model occasionally cites incorrect or non-existent article numbers.
-  Always verify citations against the official GDPR text.
+- **Article-citation accuracy**: Average 1.75/5 (Base 2.45/5). In 14 of 63
+  held-out answers the model cites article numbers that do not exist in the
+  GDPR. Always verify citations against the official GDPR text.
 - **Flawed DPO stage**: trained on 316 self-generated preference pairs with the
   wrong reference model and truncated rejections (see
   [Known issues](#known-issues)).
@@ -266,7 +285,7 @@ restrictions in Section 3.2 and the
   year   = {2026},
   howpublished = {Hugging Face Model Hub},
   url    = {https://huggingface.co/cycloevan/gdpr_gemma-2-2b},
-  note   = {Preliminary evaluation; does not outperform the base model
-            gemma-2-2b-it. See the model card for known issues.}
+  note   = {Scores below the base model gemma-2-2b-it on held-out
+            questions. See the model card for known issues.}
 }
 ```
