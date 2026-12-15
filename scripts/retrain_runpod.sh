@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Retrain SFT v2 and both DPO v3 variants with the fixes found on 2026-12-15, then evaluate
+# them on the held-out set. Run after scripts/setup_runpod.sh, on a pod with at least 24 GB of
+# GPU memory (an 8 GB RTX 3070 runs out of memory for both SFT and DPO at max_length 2048):
+#
+#   bash scripts/retrain_runpod.sh
+#
+# Fixes compared with the earlier runs: the DPO reference is the SFT adapter (not Base); one
+# <bos> per prompt in SFT, rejection generation and DPO; self-play rejections up to 1,536
+# tokens; DPO pairs whose two answers are identical are dropped; the SFT validation split is
+# seeded. Hyperparameters are unchanged (src/config.py), so differences come from the fixes.
+#
+# Stages; each is skipped when its output exists, so running the script again continues:
+#   1. SFT v2b: data/gdpr_sft_combined.jsonl -> models/gemma-2b-gdpr-sft-v2b
+#   2. Self-play rejections from SFT v2b on the 316 HF questions -> data/gdpr_selfplay_dpo_v3.jsonl
+#   3. DPO v3b-selfplay (stage 2 data) -> models/gemma-2b-gdpr-dpo-v3b-selfplay
+#   4. DPO v3b-external (data/gdpr_targeted_dpo.jsonl) -> models/gemma-2b-gdpr-dpo-v3b-external
+#   5. Held-out evaluation of the three new models (scripts/reeval_runpod.sh)
+#
+# Options (environment variables): STAGES="1 2 3 4 5", REJECTION_BATCH=8
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")/.."
+if [[ -z "${VIRTUAL_ENV:-}" && -f /workspace/venv/bin/activate ]]; then
+    # shellcheck disable=SC1091
+    source /workspace/venv/bin/activate
+fi
+python -c "import transformers, trl, peft" 2>/dev/null || { echo "Run bash scripts/setup_runpod.sh first."; exit 1; }
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+
+STAGES=${STAGES:-"1 2 3 4 5"}
+LOG=log/retrain
+SFT=models/gemma-2b-gdpr-sft-v2b
+SELFPLAY_DATA=data/gdpr_selfplay_dpo_v3.jsonl
+DPO_SELFPLAY=models/gemma-2b-gdpr-dpo-v3b-selfplay
+DPO_EXTERNAL=models/gemma-2b-gdpr-dpo-v3b-external
+mkdir -p "$LOG"
+
+want() { [[ " $STAGES " == *" $1 "* ]]; }
+note() { echo "=== $(date '+%F %T') $*" | tee -a "$LOG/stages.log"; }
+
+mem_mib=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1)
+if (( mem_mib < 20000 )); then
+    echo "The GPU has ${mem_mib} MiB; SFT and DPO need at least 24 GB."; exit 1
+fi
+for f in data/gdpr_sft_combined.jsonl data/gdpr_targeted_dpo.jsonl; do
+    [[ -f $f ]] || { echo "Missing $f (copy the training data to the pod first)."; exit 1; }
+done
+note "start: stages [$STAGES], commit $(git rev-parse --short HEAD 2>/dev/null || echo unknown), GPU $(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)"
+
+check_first_loss() {  # stop the run if the first logged DPO loss is not ~0.693
+    local log=$1 pid=$2 loss=""
+    for _ in $(seq 1 720); do  # up to an hour
+        loss=$(grep -oE "'loss': [0-9.]+" "$log" | head -1 | awk '{print $2}' || true)
+        [[ -n $loss ]] && break
+        kill -0 "$pid" 2>/dev/null || return 0  # already ended; wait reports how
+        sleep 5
+    done
+    if [[ -z $loss ]]; then note "no loss logged within an hour; not checked"; return 0; fi
+    if python -c "import sys; sys.exit(0 if 0.6 < float(sys.argv[1]) < 0.75 else 1)" "$loss"; then
+        note "first logged loss $loss (expected about 0.69 with the SFT reference): OK"
+    else
+        note "first logged loss $loss is far from 0.69, so the reference is not the SFT adapter; stopping"
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" || true
+        exit 1
+    fi
+}
+
+run_dpo() {  # run_dpo <name> <dataset> <output_dir>
+    local name=$1 data=$2 out=$3 log="$LOG/$1.log" args=()
+    if [[ -f $out/adapter_model.safetensors ]]; then note "$name: $out exists, skipped"; return; fi
+    [[ -f $SFT/adapter_model.safetensors && -f $data ]] || { echo "$name needs $SFT and $data"; exit 1; }
+    if compgen -G "$out/checkpoint-*" >/dev/null; then args+=(--resume); fi
+    note "$name: start ${args[*]:-}"
+    python -m src.dpo_train --sft_model_path "$SFT" --dataset_path "$data" --output_dir "$out" \
+        --beta 0.1 --loss_type sigmoid ${args[@]+"${args[@]}"} >> "$log" 2>&1 &
+    local pid=$!
+    if [[ ${#args[@]} == 0 ]]; then check_first_loss "$log" "$pid"; fi
+    wait "$pid"
+    note "$name: done"
+}
+
+if want 1; then
+    if [[ -f $SFT/adapter_model.safetensors ]]; then
+        note "1 SFT: $SFT exists, skipped"
+    else
+        # sft_train has no resume: an unfinished run starts over, the old folder is kept aside
+        if [[ -d $SFT ]]; then mv "$SFT" "$SFT.unfinished.$(date +%s)"; fi
+        note "1 SFT: start"
+        python -m src.sft_train --local_path data/gdpr_sft_combined.jsonl --output_dir "$SFT" \
+            > "$LOG/sft-v2b.log" 2>&1
+        note "1 SFT: done"
+    fi
+fi
+
+if want 2; then
+    if [[ -f $SELFPLAY_DATA ]]; then
+        note "2 rejections: $SELFPLAY_DATA exists, skipped"
+    else
+        [[ -f $SFT/adapter_model.safetensors ]] || { echo "Stage 2 needs $SFT"; exit 1; }
+        note "2 rejections: start"
+        python -m src.generate_rejections --sft_model_path "$SFT" --output_path "$SELFPLAY_DATA.partial" \
+            --batch_size "${REJECTION_BATCH:-8}" > "$LOG/rejections.log" 2>&1
+        mv "$SELFPLAY_DATA.partial" "$SELFPLAY_DATA"
+        note "2 rejections: done"
+    fi
+fi
+
+if want 3; then run_dpo dpo-v3b-selfplay "$SELFPLAY_DATA" "$DPO_SELFPLAY"; fi
+if want 4; then run_dpo dpo-v3b-external data/gdpr_targeted_dpo.jsonl "$DPO_EXTERNAL"; fi
+
+if want 5; then
+    note "5 evaluation: start"
+    MODELS="sft-v2b dpo-v3b-selfplay dpo-v3b-external" bash scripts/reeval_runpod.sh 2>&1 | tee -a "$LOG/eval.log"
+    note "5 evaluation: done"
+fi
+note "finished"

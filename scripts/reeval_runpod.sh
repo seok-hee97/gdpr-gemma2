@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Re-evaluate the models on the held-out set (sims2k/GDPR_QA_instruct_eval_dataset, 63 questions)
-# on a Runpod GPU pod. Run from anywhere inside the repository:
+# on a Runpod GPU pod. Run from anywhere inside the repository, after scripts/setup_runpod.sh:
 #
 #   export HF_TOKEN=...          # gemma-2-2b-it is gated; the token's account must have accepted its terms
 #   export OPENAI_API_KEY=...    # optional: also run the GPT-4o judge on the pod
@@ -11,9 +11,9 @@
 #
 # Options (environment variables):
 #   MODELS="base sft-v1 dpo-v1 sft-v2"   models to evaluate (see MODEL_PATHS below)
-#   PARALLEL=4                           evaluations running at once on the GPU (4-bit: ~3 GB each)
+#   PARALLEL=4                           evaluations running at once on the GPU (4-bit: ~3 GB each;
+#                                        use 2 on an 8 GB card)
 #   SMOKE=1                              2 questions per model into eval/heldout_smoke, to check the setup
-#   SKIP_INSTALL=1                       do not pip install requirements.txt
 #   SKIP_JUDGE=1                         generate and score only; run src.judge elsewhere
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
@@ -25,6 +25,10 @@ declare -A MODEL_PATHS=(
     [sft-v2]=models/gemma-2b-gdpr-sft-v2
     [dpo-v3-selfplay]=models/gemma-2b-gdpr-dpo-v3-selfplay
     [dpo-v3-external]=models/gemma-2b-gdpr-dpo-v3-external
+    # Retrained on 2026-12-15 or later with the fixes (scripts/retrain_runpod.sh)
+    [sft-v2b]=models/gemma-2b-gdpr-sft-v2b
+    [dpo-v3b-selfplay]=models/gemma-2b-gdpr-dpo-v3b-selfplay
+    [dpo-v3b-external]=models/gemma-2b-gdpr-dpo-v3b-external
 )
 MODELS=${MODELS:-"base sft-v1 dpo-v1 sft-v2"}
 PARALLEL=${PARALLEL:-4}
@@ -52,10 +56,12 @@ for m in $MODELS; do
 done
 
 # --- Setup ----------------------------------------------------------------
-if [[ "${SKIP_INSTALL:-0}" != 1 ]]; then
-    # datasets 2.19 / transformers 4.43 were tested with numpy 1.x; newer pyarrow wheels need numpy 2
-    pip install -q -r requirements.txt "numpy<2" "pyarrow<17"
+if [[ -z "${VIRTUAL_ENV:-}" && -f /workspace/venv/bin/activate ]]; then
+    # shellcheck disable=SC1091
+    source /workspace/venv/bin/activate
 fi
+python -c "import transformers, trl, peft, evaluate" 2>/dev/null \
+    || { echo "Libraries missing: run bash scripts/setup_runpod.sh first."; exit 1; }
 # Download once, before parallel jobs would race for the same files
 python -c "from src import config; config.ensure_base_model()"
 python - <<'EOF'
