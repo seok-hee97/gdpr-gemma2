@@ -1,89 +1,239 @@
-import torch
+"""
+정량적 성능 평가 (ROUGE, BLEU, BertScore).
+
+Answers are written to the CSV one at a time, so an interrupted run can be
+continued with --resume. The run's settings are saved next to the CSV
+(<name>.run.json); --resume refuses to continue a file made with other settings.
+"""
 import argparse
+import csv
+import gc
+import hashlib
+import json
 import os
+
 import pandas as pd
-from datasets import load_dataset
-from evaluate import load
 from tqdm import tqdm
-from .inference import GDPRInference
+
 from . import config
 
+HELD_OUT_DATASET = "sims2k/GDPR_QA_instruct_eval_dataset"
+TRAINING_DATASET = "sims2k/GDPR_QA_instruct_dataset"
+COLUMNS = ["id", "prompt", "reference", "prediction", "new_tokens", "hit_limit"]
+TEMPERATURE = 0.1
+TOP_P = 0.2
+
+
+def resolve_output_path(name):
+    """A bare file name goes under EVAL_RESULTS_DIR; a path with a directory is used as is."""
+    return name if os.path.dirname(name) else os.path.join(config.EVAL_RESULTS_DIR, name)
+
+
+def run_file_path(output_path):
+    return os.path.splitext(output_path)[0] + ".run.json"
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _model_identity(model_path):
+    """What identifies the evaluated weights: the base model name, or the adapter's hash."""
+    if os.path.realpath(model_path) == os.path.realpath(config.BASE_MODEL_PATH):
+        return {"model": config.BASE_MODEL_NAME, "adapter_sha256": None}
+    weights = os.path.join(model_path, "adapter_model.safetensors")
+    if not os.path.isfile(weights):
+        raise FileNotFoundError(f"No adapter_model.safetensors in {model_path}")
+    return {"model": os.path.realpath(model_path), "adapter_sha256": _sha256(weights)}
+
+
+def _dataset_sha256(dataset):
+    h = hashlib.sha256()
+    for example in dataset:
+        h.update(json.dumps([example["instruction"], example.get("input"), example["output"]]).encode())
+    return h.hexdigest()
+
+
+def build_settings(args, model_path, dataset):
+    return {
+        **_model_identity(model_path),
+        "base_model": config.BASE_MODEL_NAME,
+        "quantized_4bit": bool(config.USE_QUANTIZATION),
+        "dataset_name": args.dataset_name,
+        "split": args.split,
+        "dataset_sha256": _dataset_sha256(dataset),
+        "num_rows": len(dataset),
+        "max_new_tokens": args.max_new_tokens,
+        "seed": args.seed,
+        "temperature": TEMPERATURE,
+        "top_p": TOP_P,
+        # Earlier runs (before 2026-12-15) sent "<bos><bos>..." because the pipeline added a second <bos>
+        "prompt_bos": "single",
+    }
+
+
+def build_prompt(example):
+    instruction = example["instruction"]
+    input_text = example.get("input") or ""
+    return f"{instruction}\n\n{input_text}".strip()
+
+
+def prepare_output(args, output_path, settings):
+    """Return the ids already answered. Refuse to mix runs made with different settings."""
+    run_path = run_file_path(output_path)
+    exists = os.path.exists(output_path)
+    if exists and not args.resume:
+        raise SystemExit(
+            f"{output_path} already exists. Pass --resume to continue it, "
+            "or choose another --output_csv."
+        )
+    if not exists:
+        os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+        with open(run_path, "w") as f:
+            json.dump({"settings": settings}, f, indent=2)
+        with open(output_path, "w", newline="") as f:
+            csv.writer(f).writerow(COLUMNS)
+        return set()
+
+    if not os.path.exists(run_path):
+        raise SystemExit(
+            f"{run_path} is missing, so the settings of {output_path} are unknown. "
+            "Start a new file instead of resuming this one."
+        )
+    with open(run_path) as f:
+        saved = json.load(f)["settings"]
+    diff = {k: (saved.get(k), v) for k, v in settings.items() if saved.get(k) != v}
+    if diff:
+        lines = "\n".join(f"  {k}: saved={a!r} now={b!r}" for k, (a, b) in diff.items())
+        raise SystemExit(f"Cannot resume {output_path}: the settings changed.\n{lines}")
+    done = pd.read_csv(output_path, keep_default_na=False)
+    return set(done["id"].astype(int))
+
+
+def append_row(output_path, row):
+    with open(output_path, "a", newline="") as f:
+        csv.writer(f).writerow([row[c] for c in COLUMNS])
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def compute_metrics(predictions, references):
+    from evaluate import load
+
+    rouge = load("rouge").compute(predictions=predictions, references=references)
+    bleu = load("bleu").compute(predictions=predictions, references=[[r] for r in references])
+    bert = load("bertscore").compute(
+        predictions=predictions, references=references, lang="en", model_type=config.BERT_SCORE_MODEL
+    )
+    return {
+        "rougeL": rouge["rougeL"],
+        "bleu": bleu["bleu"],
+        "bertscore_f1": sum(bert["f1"]) / len(bert["f1"]),
+    }
+
+
 def run_evaluation(args):
-    """
-    정량적 성능 평가 수행 (ROUGE, BLEU, BertScore)
-    """
-    model_path = args.model_path or config.NEW_MODEL_NAME
+    from datasets import load_dataset
+    from transformers import set_seed
+    from .inference import GDPRInference, resolve_model_path
+
+    model_path = resolve_model_path(args.model_path or config.NEW_MODEL_NAME)
     print(f"--- Starting Evaluation for {model_path} ---")
-    
-    # 1. 데이터셋 로드
-    try:
-        dataset_name = args.dataset_name
-        test_ds = load_dataset(dataset_name, split=args.split, cache_dir=config.DATASET_CACHE_DIR)
-    except Exception as e:
-        print(f"Dataset load failed: {e}")
-        return
+    if args.dataset_name == TRAINING_DATASET:
+        print(
+            f"WARNING: {TRAINING_DATASET} was used to train the fine-tuned models. "
+            f"Scores on it are not held-out results; use {HELD_OUT_DATASET}."
+        )
 
-    # 2. 모델 로드
-    infer = GDPRInference(model_path=model_path)
-    
-    # 3. 지표 로더
-    rouge = load("rouge")
-    bleu = load("bleu")
-    bertscore = load("bertscore")
-    
-    predictions = []
-    references = []
-    results_log = []
+    dataset = load_dataset(args.dataset_name, split=args.split, cache_dir=config.DATASET_CACHE_DIR)
+    output_path = resolve_output_path(args.output_csv)
+    settings = build_settings(args, model_path, dataset)
+    done = prepare_output(args, output_path, settings)
 
-    # 4. 추론 루프
-    print(f"Generating responses for {len(test_ds)} samples...")
-    for i, example in enumerate(tqdm(test_ds)):
-        # instruction + input을 하나로 묶어 전달 (inference.py 내부에서 시스템 프롬프트가 추가됨)
-        prompt = f"{example['instruction']}\n\n{example['input']}"
-        reference = example['output']
-        
-        prediction = infer.generate(prompt, max_new_tokens=args.max_new_tokens)
-        
-        predictions.append(prediction)
-        references.append(reference)
-        
-        results_log.append({
-            "id": i,
-            "prompt": prompt,
-            "reference": reference,
-            "prediction": prediction
-        })
+    todo = [i for i in range(len(dataset)) if i not in done]
+    if args.limit is not None:
+        todo = [i for i in todo if i < args.limit]
+    print(f"{len(done)} of {len(dataset)} already answered, {len(todo)} to generate.")
 
-    # 5. 점수 계산
+    if todo:
+        infer = GDPRInference(model_path=model_path)
+        for i in tqdm(todo):
+            example = dataset[i]
+            prompt = build_prompt(example)
+            # Seed per question, so an answer does not depend on where a resumed run started
+            set_seed(args.seed + i)
+            out = infer.generate_with_stats(
+                prompt, max_new_tokens=args.max_new_tokens, temperature=TEMPERATURE, top_p=TOP_P
+            )
+            append_row(output_path, {
+                "id": i,
+                "prompt": prompt,
+                "reference": example["output"],
+                "prediction": out["text"],
+                "new_tokens": out["new_tokens"],
+                "hit_limit": out["hit_limit"],
+            })
+        # Free the generator before the scoring models load
+        del infer
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            elif torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+        except Exception:
+            pass
+
+    df = pd.read_csv(output_path, keep_default_na=False).sort_values("id")
+    print(f"Answers saved to {output_path} ({len(df)} of {len(dataset)} rows)")
+    if len(df) < len(dataset):
+        print("Not all questions are answered yet; scores are computed only on a complete run.")
+        return None
+
+    hit_limit = df["hit_limit"].astype(str).str.lower().eq("true")
     print("Calculating scores...")
-    rouge_results = rouge.compute(predictions=predictions, references=references)
-    bleu_results = bleu.compute(predictions=predictions, references=[[r] for r in references])
-    
-    # BertScore (RoBERTa-large recommended for English)
-    bert_results = bertscore.compute(predictions=predictions, references=references, lang="en", model_type="roberta-large")
-    avg_bert_f1 = sum(bert_results['f1']) / len(bert_results['f1'])
-    
+    metrics = compute_metrics(df["prediction"].tolist(), df["reference"].tolist())
+    metrics.update({
+        "n": len(df),
+        "hit_limit": int(hit_limit.sum()),
+        "mean_new_tokens": float(df["new_tokens"].astype(int).mean()),
+    })
+
     print("\n--- Evaluation Results ---")
-    print(f"ROUGE-L: {rouge_results['rougeL']:.4f}")
-    print(f"BLEU: {bleu_results['bleu']:.4f}")
-    print(f"BertScore F1 (avg): {avg_bert_f1:.4f}")
-    
-    # 상세 로그 저장 (output_csv에 디렉토리 포함 시 그대로, 파일명만이면 EVAL_RESULTS_DIR 하위)
-    df = pd.DataFrame(results_log)
-    output_path = args.output_csv if os.path.dirname(args.output_csv) else os.path.join(config.EVAL_RESULTS_DIR, args.output_csv)
-    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    df.to_csv(output_path, index=False)
-    print(f"Detailed logs saved to {output_path}")
-    
-    return rouge_results, bleu_results, avg_bert_f1
+    print(f"ROUGE-L: {metrics['rougeL']:.4f}")
+    print(f"BLEU: {metrics['bleu']:.4f}")
+    print(f"BertScore F1 (avg): {metrics['bertscore_f1']:.4f}")
+    print(f"Answers cut at {args.max_new_tokens} tokens: {metrics['hit_limit']} of {metrics['n']}")
+
+    run_path = run_file_path(output_path)
+    with open(run_path) as f:
+        record = json.load(f)
+    record["metrics"] = metrics
+    with open(run_path, "w") as f:
+        json.dump(record, f, indent=2)
+    print(f"Scores saved to {run_path}")
+    return metrics
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Evaluate GDPR Model Performance")
     parser.add_argument("--model_path", type=str, default=None, help="Path to the model to evaluate")
-    parser.add_argument("--dataset_name", type=str, default="sims2k/GDPR_QA_instruct_dataset")
-    parser.add_argument("--split", type=str, default="train[:100]")
+    parser.add_argument("--dataset_name", type=str, default=HELD_OUT_DATASET,
+                        help="Default: the held-out set; none of its questions are in the training data")
+    parser.add_argument("--split", type=str, default="train")
     parser.add_argument("--output_csv", type=str, default="evaluation_results_comprehensive.csv")
-    parser.add_argument("--max_new_tokens", type=int, default=512)
-    
+    parser.add_argument("--max_new_tokens", type=int, default=1536,
+                        help="56 of the 63 held-out references are longer than 512 tokens; the longest is 1,286")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--resume", action="store_true",
+                        help="Continue an existing output CSV made with the same settings")
+    parser.add_argument("--limit", type=int, default=None,
+                        help="Only answer questions with id < LIMIT (for a quick check)")
+
     args = parser.parse_args()
     run_evaluation(args)

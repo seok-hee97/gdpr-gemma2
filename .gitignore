@@ -12,7 +12,10 @@ __pycache__/
 models/
 data/
 eval/*.csv
+eval/*.run.json
 eval/backup/
+eval/heldout*/
+dist/
 
 # Legacy / unused
 HF_model_card.md/
