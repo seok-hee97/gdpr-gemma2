@@ -89,8 +89,11 @@ Run the three stages in order:
    An output directory that already has checkpoints is refused; pass `--resume` to continue the same run.
 
 ### 3. Evaluation & Inference
-- **Benchmark:** `python -m src.eval`
-- **Qualitative Judge:** `python -m src.judge`
+- **Benchmark:** `python -m src.eval --model_path <adapter dir or base> --output_csv <file>`
+  Defaults to the held-out [sims2k/GDPR_QA_instruct_eval_dataset](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_eval_dataset) (63 questions) and 1,536 new tokens. Each answer is saved as it is generated; pass `--resume` to continue an interrupted run.
+- **Qualitative Judge:** `python -m src.judge --input_csv <eval file> --output_csv <file>`
+  Judges every answer with GPT-4o; `--resume` works the same way.
+- **Full re-evaluation on a GPU pod:** `bash scripts/reeval_runpod.sh` (Base, SFT v1, DPO v1 and SFT v2; options are listed at the top of the script).
 - **Web Assistant:** `streamlit run app.py`
 
 ## Evaluation Results
@@ -149,6 +152,12 @@ Run on DGX Spark: ROUGE / BLEU / BertScore on 100 samples, GPT-4o as judge (1–
 7. **DPO v1 rejections were cut at 256 tokens** (278 of 316 reached the limit). This explains most of the length gap between chosen and rejected answers.
 8. **DPO v3-external was over-optimised.** The log-probability of the *chosen* answers fell from −755 at step 100 to −1395 at the saved step 500, and a few outputs contain stray tokens.
 
+**Prompt format**
+
+9. **Every prompt started with two `<bos>` tokens.** The chat template already adds `<bos>`, and the tokenizer added a second one in SFT training, DPO training (TRL 0.8.6), rejection generation and all evaluations above. Inference now sends one; the training code still adds two.
+
+The evaluation code now addresses issues 1–4 (held-out set, 1,536 tokens, revised Article Accuracy rubric, every answer judged at temperature 0). The results above have not been re-run with it yet.
+
 ## Limitations & Future Improvements
 
 ### Current Limitations
@@ -167,7 +176,8 @@ Run on DGX Spark: ROUGE / BLEU / BertScore on 100 samples, GPT-4o as judge (1–
 | DPO v3: self-generated vs external rejections | Which rejection source works better? | Inconclusive (issues 5, 6 and 8) |
 
 ### Next Steps
-- Re-evaluate on the held-out [sims2k/GDPR_QA_instruct_eval_dataset](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_eval_dataset) (63 questions) with a limit of at least 1,024 tokens.
+- Re-evaluate on the held-out [sims2k/GDPR_QA_instruct_eval_dataset](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_eval_dataset) (63 questions) with up to 1,536 new tokens: `bash scripts/reeval_runpod.sh`.
+- Before any retraining, make SFT and DPO training send a single `<bos>` (issue 9).
 - Retrain both DPO v3 variants with the corrected reference before comparing rejection sources.
 - Retrieval over the GDPR text is the natural approach to citation errors, but is out of scope for this project.
 
