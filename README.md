@@ -137,25 +137,27 @@ Article Accuracy is left out for answers to questions that involve no article (o
 
 An answer "repeats itself" when some 6-word sequence (digits normalised) occurs 10 or more times. The GDPR has 99 articles, so a higher number is invented. Both tables come from `python -m src.compare_results --dir eval/heldout`, run on the outputs of `scripts/reeval_runpod.sh` and `src.judge`.
 
-**Check: the format the models were trained on.** The fine-tuned models were trained on prompts with two `<bos>` tokens and no system prompt (issues 9 and 10), but the evaluation above sends one `<bos>` and the system prompt, as the app does. To see whether that difference lowered their scores, SFT v1 and DPO v1 were evaluated again on the same 63 questions in the format they were trained on (`python -m src.eval --prompt_bos double --prompt_format question`).
+Each model answered every question once, so the scores include some sampling noise. A repeat of one SFT v2 question with the same seed gave a different, much longer answer, because the generation cache carried over from earlier questions. The evaluation code now starts every question with a new cache; the results here were made before that change.
 
-| | Base | SFT v1 | SFT v1, training format | DPO v1 | DPO v1, training format |
-|---|---|---|---|---|---|
-| Legal Correctness | **2.98** | 2.70 | 2.49 | 2.25 | 2.37 |
-| Article Accuracy | **2.45** | 2.15 | 1.87 | 1.75 | 1.68 |
-| Compliance Alignment | **3.54** | 3.02 | 2.87 | 2.51 | 2.67 |
-| Clarity | **4.16** | 3.59 | 3.44 | 2.60 | 2.79 |
-| Answers that repeat themselves | **4** | 14 | 16 | 37 | 31 |
-| Answers citing an article number above 99 | **0** | 1 | 5 | 14 | 3 |
+**Check: the format the models were trained on.** The fine-tuned models were trained on prompts with two `<bos>` tokens and no system prompt (issues 9 and 10), but the evaluation above sends one `<bos>` and the system prompt, as the app does. To see whether that difference lowered their scores, all three were evaluated again on the same 63 questions in the format they were trained on (`python -m src.eval --prompt_bos double --prompt_format question`). Each cell shows the score in the evaluation format → the score in the training format.
 
-In the training format both models are still below Base on all four criteria (p < 0.001 for each). Compared with the evaluation format, SFT v1 scores lower in its training format (Legal Correctness −0.21, p = 0.046; Article Accuracy −0.27, p = 0.026) and DPO v1 slightly higher (between −0.06 and +0.19, none significant).
+| | Base | SFT v1 | DPO v1 | SFT v2 |
+|---|---|---|---|---|
+| Legal Correctness | 2.98 | 2.70 → 2.49 | 2.25 → 2.37 | 2.70 → 2.75 |
+| Article Accuracy | 2.45 | 2.15 → 1.87 | 1.75 → 1.68 | 2.49 → 2.41 |
+| Compliance Alignment | 3.54 | 3.02 → 2.87 | 2.51 → 2.67 | 2.98 → 3.06 |
+| Clarity | 4.16 | 3.59 → 3.44 | 2.60 → 2.79 | 3.43 → 3.54 |
+| Answers that repeat themselves | 4 | 14 → 16 | 37 → 31 | 16 → 14 |
+| Answers citing an article number above 99 | 0 | 1 → 5 | 14 → 3 | 1 → 0 |
+
+In the training format, SFT v1 and DPO v1 are below Base on all four criteria (p < 0.001 for each). SFT v2 is below Base on Compliance Alignment (−0.48, p = 0.003) and Clarity (−0.62, p < 0.001); its Legal Correctness (−0.24, p = 0.06) and Article Accuracy (−0.06, p = 0.77) do not differ significantly. Between the two formats, only SFT v1 changes significantly, and it scores lower in its training format (Legal Correctness −0.21, p = 0.046; Article Accuracy −0.27, p = 0.026).
 
 #### What the results show
 - **All three fine-tuned models score below Base** on unseen questions, most of them significantly. The only exception is SFT v2's Article Accuracy, which is level with Base.
 - **DPO v1, the model published on Hugging Face, scores lowest.** Two thirds of its answers run to the token limit, most of those repeat the same phrase, and 14 cite articles that do not exist.
 - **ROUGE and BLEU rank the SFT models above Base, while the judge ranks them below.** Matching the reference wording does not mean the answer is correct.
 - **Repetition explains much of the gap, not all of it.** Answers that repeat or are cut off score far lower (SFT v2 Legal Correctness 1.75, against 3.02 for its other answers). On the questions where neither Base nor the model repeats or is cut off, the gap shrinks, but Base still scores higher on most criteria. That subset is chosen after seeing the answers, so it is only indicative.
-- **The prompt format does not explain the gap.** Evaluated in the format they were trained on, SFT v1 and DPO v1 still score below Base on every criterion. The loss in quality comes from the training as it was done (see Known issues).
+- **The prompt format does not explain the gap.** No fine-tuned model scores significantly higher in the format it was trained on, and the pattern against Base stays the same. The loss in quality comes from the training as it was done (see Known issues).
 - The earlier evaluation on training questions (below) found SFT v1 and SFT v2 level with Base. That evaluation favoured the fine-tuned models, as expected.
 
 #### What they do not show
