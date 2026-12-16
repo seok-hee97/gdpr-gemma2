@@ -107,7 +107,8 @@ print(ds[0])
   held-out questions, GPT-4o judge). Many of the lower scores come from answers
   that repeat themselves. A short DPO on top of it, with
   [external rejections](https://huggingface.co/datasets/cycloevan/gdpr-dpo-2277-targeted),
-  scored above Base.
+  scored above Base on Legal Correctness and Article Accuracy and level on the
+  other two.
 - **Not for evaluating models trained on it**: the 316 original pairs are
   included here. Use `sims2k/GDPR_QA_instruct_eval_dataset` as a held-out set.
 
