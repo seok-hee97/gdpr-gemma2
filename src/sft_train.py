@@ -64,6 +64,8 @@ def train_sft(args):
     training_args = TrainingArguments(
         output_dir=args.output_dir,
         per_device_train_batch_size=args.batch_size,
+        # The default of 8 needs about 20 GB for Gemma 2's logits alone (256k vocabulary)
+        per_device_eval_batch_size=args.batch_size,
         gradient_accumulation_steps=args.gradient_accumulation_steps,
         learning_rate=args.learning_rate,
         num_train_epochs=args.epochs,

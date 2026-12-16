@@ -49,6 +49,7 @@ and measures whether supervised fine-tuning (SFT) and Direct Preference Optimiza
 │   ├── eval.py             # ROUGE/BLEU/BertScore Evaluation
 │   ├── judge.py            # LLM-as-a-judge (GPT-4o) Assessment
 │   ├── compare_results.py  # Model comparison: permutation tests, repetition, citations
+│   ├── dev_check.py        # Choose a DPO checkpoint by repetition on dev questions
 │   ├── filter_rejections.py # DPO pair quality filter (length/citation bias)
 │   ├── diagnose_prompt.py  # Prompt-format A/B diagnostic
 │   ├── push_datasets.py    # Push SFT/DPO datasets to HF Hub

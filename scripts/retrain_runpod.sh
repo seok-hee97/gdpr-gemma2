@@ -6,18 +6,22 @@
 #   bash scripts/retrain_runpod.sh
 #
 # Fixes compared with the earlier runs: the DPO reference is the SFT adapter (not Base); one
-# <bos> per prompt in SFT, rejection generation and DPO; self-play rejections up to 1,536
-# tokens; DPO pairs whose two answers are identical are dropped; the SFT validation split is
-# seeded. Hyperparameters are unchanged (src/config.py), so differences come from the fixes.
+# <bos> per prompt and the inference prompt in every stage; self-play rejections up to 1,536
+# tokens; identical DPO pairs are dropped; the SFT validation split is seeded.
+# DPO is short (DPO_STEPS) and keeps every checkpoint: the earlier external run over-trained
+# (98% preference accuracy at step 100, then the likelihood of good answers collapsed). The
+# checkpoint is chosen by repetition on 64 dev questions that no stage trains on (src.dev_check),
+# not by eval loss and not on the held-out questions.
 #
 # Stages; each is skipped when its output exists, so running the script again continues:
 #   1. SFT v2b: data/gdpr_sft_combined.jsonl -> models/gemma-2b-gdpr-sft-v2b
 #   2. Self-play rejections from SFT v2b on the 316 HF questions -> data/gdpr_selfplay_dpo_v3.jsonl
-#   3. DPO v3b-selfplay (stage 2 data) -> models/gemma-2b-gdpr-dpo-v3b-selfplay
-#   4. DPO v3b-external (data/gdpr_targeted_dpo.jsonl) -> models/gemma-2b-gdpr-dpo-v3b-external
+#   3. DPO v3b-selfplay (stage 2 data): checkpoints in models/...-selfplay-run, choice in models/...-selfplay
+#   4. DPO v3b-external (data/gdpr_targeted_dpo.jsonl): the same with "external"
 #   5. Held-out evaluation of the three new models (scripts/reeval_runpod.sh)
 #
-# Options (environment variables): STAGES="1 2 3 4 5", REJECTION_BATCH=8
+# Options (environment variables): STAGES="1 2 3 4 5", REJECTION_BATCH=16, DPO_STEPS=300,
+#   SELFPLAY_STEPS=200, SAVE_STEPS=50, DEV_BATCH=32, PARALLEL (see reeval_runpod.sh)
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 if [[ -z "${VIRTUAL_ENV:-}" && -f /workspace/venv/bin/activate ]]; then
@@ -29,6 +33,8 @@ export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
 STAGES=${STAGES:-"1 2 3 4 5"}
 LOG=log/retrain
+DEV=data/gdpr_dev.jsonl
+SAVE_STEPS=${SAVE_STEPS:-50}
 SFT=models/gemma-2b-gdpr-sft-v2b
 SELFPLAY_DATA=data/gdpr_selfplay_dpo_v3.jsonl
 DPO_SELFPLAY=models/gemma-2b-gdpr-dpo-v3b-selfplay
@@ -66,19 +72,28 @@ check_first_loss() {  # stop the run if the first logged DPO loss is not ~0.693
     fi
 }
 
-run_dpo() {  # run_dpo <name> <dataset> <output_dir>
-    local name=$1 data=$2 out=$3 log="$LOG/$1.log" args=()
+run_dpo() {  # run_dpo <name> <dataset> <output_dir> <steps>
+    local name=$1 data=$2 out=$3 steps=$4 run=$3-run log="$LOG/$1.log" args=()
     if [[ -f $out/adapter_model.safetensors ]]; then note "$name: $out exists, skipped"; return; fi
     [[ -f $SFT/adapter_model.safetensors && -f $data ]] || { echo "$name needs $SFT and $data"; exit 1; }
-    if compgen -G "$out/checkpoint-*" >/dev/null; then args+=(--resume); fi
-    note "$name: start ${args[*]:-}"
-    python -m src.dpo_train --sft_model_path "$SFT" --dataset_path "$data" --output_dir "$out" \
-        --beta 0.1 --loss_type sigmoid ${args[@]+"${args[@]}"} >> "$log" 2>&1 &
-    local pid=$!
-    if [[ ${#args[@]} == 0 ]]; then check_first_loss "$log" "$pid"; fi
-    wait "$pid"
-    note "$name: done"
+    if [[ ! -f $run/adapter_model.safetensors ]]; then
+        if compgen -G "$run/checkpoint-*" >/dev/null; then args+=(--resume); fi
+        note "$name: start ${args[*]:-}"
+        python -m src.dpo_train --sft_model_path "$SFT" --dataset_path "$data" --output_dir "$run" \
+            --beta 0.1 --loss_type sigmoid --max_steps "$steps" --save_steps "$SAVE_STEPS" \
+            --save_total_limit 0 --exclude_path "$DEV" ${args[@]+"${args[@]}"} >> "$log" 2>&1 &
+        local pid=$!
+        if [[ ${#args[@]} == 0 ]]; then check_first_loss "$log" "$pid"; fi
+        wait "$pid"
+        note "$name: trained"
+    fi
+    python -m src.dev_check run --dev "$DEV" --adapters "$SFT" "$run"/checkpoint-* \
+        --output_dir "eval/dev_$name" --copy_selected_to "$out" --batch_size "${DEV_BATCH:-32}" \
+        > "$LOG/$name-dev.log" 2>&1
+    note "$name: $(grep '^SELECTED' "$LOG/$name-dev.log")"
 }
+
+[[ -f $DEV ]] || python -m src.dev_check make --sft_data data/gdpr_sft_combined.jsonl --output "$DEV"
 
 if want 1; then
     if [[ -f $SFT/adapter_model.safetensors ]]; then
@@ -100,14 +115,14 @@ if want 2; then
         [[ -f $SFT/adapter_model.safetensors ]] || { echo "Stage 2 needs $SFT"; exit 1; }
         note "2 rejections: start"
         python -m src.generate_rejections --sft_model_path "$SFT" --output_path "$SELFPLAY_DATA.partial" \
-            --batch_size "${REJECTION_BATCH:-8}" > "$LOG/rejections.log" 2>&1
+            --batch_size "${REJECTION_BATCH:-16}" > "$LOG/rejections.log" 2>&1
         mv "$SELFPLAY_DATA.partial" "$SELFPLAY_DATA"
         note "2 rejections: done"
     fi
 fi
 
-if want 3; then run_dpo dpo-v3b-selfplay "$SELFPLAY_DATA" "$DPO_SELFPLAY"; fi
-if want 4; then run_dpo dpo-v3b-external data/gdpr_targeted_dpo.jsonl "$DPO_EXTERNAL"; fi
+if want 3; then run_dpo dpo-v3b-selfplay "$SELFPLAY_DATA" "$DPO_SELFPLAY" "${SELFPLAY_STEPS:-200}"; fi
+if want 4; then run_dpo dpo-v3b-external data/gdpr_targeted_dpo.jsonl "$DPO_EXTERNAL" "${DPO_STEPS:-300}"; fi
 
 if want 5; then
     note "5 evaluation: start"

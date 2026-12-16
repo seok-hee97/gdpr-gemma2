@@ -54,6 +54,8 @@ def _build_run_config(args):
         "loss_type": args.loss_type,
         "learning_rate": args.learning_rate,
         "epochs": args.epochs,
+        "max_steps": args.max_steps,
+        "exclude_sha256": _sha256(args.exclude_path) if args.exclude_path else None,
         "batch_size": args.batch_size,
         "gradient_accumulation_steps": args.gradient_accumulation_steps,
         "max_prompt_length": config.MAX_PROMPT_LENGTH,
@@ -106,6 +108,20 @@ def prepare_output_dir(args):
     return True
 
 
+def exclude_questions(dataset, path):
+    """Remove the pairs whose question or chosen answer is in the JSONL file at path."""
+    def question(ex):
+        return " ".join(question_text(ex["instruction"], ex.get("input")).split())
+
+    with open(path, encoding="utf-8") as f:
+        kept_aside = [json.loads(line) for line in f if line.strip()]
+    questions = {question(ex) for ex in kept_aside}
+    answers = {" ".join(ex["output"].split()) for ex in kept_aside}
+    return dataset.filter(
+        lambda ex: question(ex) not in questions and " ".join(ex["output"].split()) not in answers
+    )
+
+
 def train_dpo(args):
     resume = prepare_output_dir(args)
     set_seed(42)
@@ -125,6 +141,12 @@ def train_dpo(args):
     dataset = dataset.filter(lambda ex: ex["output"].split() != ex["rejected"].split())
     if len(dataset) < before:
         print(f"Dropped {before - len(dataset)} pairs where rejected equals chosen.")
+
+    # Questions kept aside for choosing a checkpoint (dev_check.py) must not be trained on
+    if args.exclude_path:
+        before = len(dataset)
+        dataset = exclude_questions(dataset, args.exclude_path)
+        print(f"Dropped {before - len(dataset)} pairs that are in {args.exclude_path}.")
 
     def format_dpo(example):
         # Same user message as in SFT, rejection generation and inference (prompts.py)
@@ -197,11 +219,12 @@ def train_dpo(args):
         dataloader_pin_memory=False,
         learning_rate=args.learning_rate,
         num_train_epochs=args.epochs,
+        max_steps=args.max_steps,
         save_strategy="steps",
-        save_steps=100,
-        save_total_limit=3,
+        save_steps=args.save_steps,
+        save_total_limit=args.save_total_limit or None,
         evaluation_strategy="steps",
-        eval_steps=100,
+        eval_steps=args.save_steps,
         logging_steps=5,
         warmup_ratio=0.1,  # DPO 권장: 학습 초기 안정화
         bf16=(config.DEVICE == "cuda"),
@@ -253,6 +276,13 @@ if __name__ == "__main__":
     parser.add_argument("--gradient_accumulation_steps", type=int, default=config.GRADIENT_ACCUMULATION_STEPS)
     parser.add_argument("--learning_rate", type=float, default=config.DPO_LEARNING_RATE)
     parser.add_argument("--epochs", type=int, default=config.DPO_EPOCHS)
+    parser.add_argument("--max_steps", type=int, default=-1,
+                        help="Stop after this many optimizer steps (overrides --epochs)")
+    parser.add_argument("--save_steps", type=int, default=100, help="Save and evaluate every N steps")
+    parser.add_argument("--save_total_limit", type=int, default=3,
+                        help="Checkpoints to keep; 0 keeps all, to choose one with src.dev_check")
+    parser.add_argument("--exclude_path", type=str, default=None,
+                        help="JSONL with questions to leave out of training and validation")
     parser.add_argument("--beta", type=float, default=config.DPO_BETA)
     parser.add_argument(
         "--loss_type",
