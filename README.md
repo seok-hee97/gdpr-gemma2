@@ -13,7 +13,8 @@
 This project fine-tunes Google's Gemma 2 2B (`gemma-2-2b-it`) for English Q&A about the GDPR (General Data Protection Regulation),
 and measures whether supervised fine-tuning (SFT) and Direct Preference Optimization (DPO) improve on the base model.
 
-🔗 **Hugging Face Model:** [cycloevan/gdpr_gemma-2-2b](https://huggingface.co/cycloevan/gdpr_gemma-2-2b)
+🔗 **Hugging Face Model:** [cycloevan/gdpr_gemma-2-2b](https://huggingface.co/cycloevan/gdpr_gemma-2-2b) — merged model, plus the DPO v3b-external and SFT v2b adapters in `adapters/`
+📊 **Datasets:** [SFT pairs](https://huggingface.co/datasets/cycloevan/gdpr-sft-2277-combined), [DPO pairs](https://huggingface.co/datasets/cycloevan/gdpr-dpo-2277-targeted), [held-out answers and judge scores](https://huggingface.co/datasets/cycloevan/gdpr-gemma2-heldout-eval)
 📚 **GitHub Repository:** [seok-hee97/gdpr-gemma2](https://github.com/seok-hee97/gdpr-gemma2)
 
 ## Key Features
@@ -106,7 +107,7 @@ Run the three stages in order:
 
 ### Held-out evaluation
 
-63 questions from [sims2k/GDPR_QA_instruct_eval_dataset](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_eval_dataset), none of which are in the training data. Up to 1,536 new tokens, one `<bos>`, 4-bit weights, temperature 0.1, top_p 0.2, a fixed seed per question. Every answer was judged by GPT-4o (`gpt-4o-2024-08-06`, temperature 0, 1–5 scale). Base and the first models were run on an RTX 3070 on 2026-12-15, the retrained models on an RTX 3090 on 2026-12-16.
+63 questions from [sims2k/GDPR_QA_instruct_eval_dataset](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_eval_dataset), none of which are in the training data. Up to 1,536 new tokens, one `<bos>`, 4-bit weights, temperature 0.1, top_p 0.2, a fixed seed per question. Every answer was judged by GPT-4o (`gpt-4o-2024-08-06`, temperature 0, 1–5 scale). Base and the first models were run on an RTX 3070 on 2026-12-15, the retrained models on an RTX 3090 on 2026-12-16. All answers and scores are published as [cycloevan/gdpr-gemma2-heldout-eval](https://huggingface.co/datasets/cycloevan/gdpr-gemma2-heldout-eval).
 
 #### Retrained models (2026-12-16)
 
