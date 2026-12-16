@@ -68,7 +68,9 @@ def push(args):
         repo_id=args.repo_id,
         folder_path=args.merged_dir,
         commit_message=args.commit_message,
-        delete_patterns=["*.safetensors"],  # shards of the previous model that are not replaced
+        # Shards of the previous model that are not replaced. "*" also matches "/", so a plain
+        # "*.safetensors" would delete the files under adapters/ too.
+        delete_patterns=["model*.safetensors"],
     )
     print(f"Upload complete: {commit.commit_url}")
 

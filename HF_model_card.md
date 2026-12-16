@@ -90,7 +90,9 @@ none of which are in the training data. Up to 1,536 new tokens, temperature
 0.1, top_p 0.2. Every answer was scored by GPT-4o (`gpt-4o-2024-08-06`,
 temperature 0, 1–5 scale). The models were evaluated as LoRA adapters on the
 4-bit base model. The weights published here are the same adapter merged into
-the bf16 base; the merged model itself was not scored.
+the bf16 base; the merged model itself was not scored. The scored adapter is in
+[`adapters/dpo-v3b-external`](#adapters), and every answer and score is in
+[`cycloevan/gdpr-gemma2-heldout-eval`](https://huggingface.co/datasets/cycloevan/gdpr-gemma2-heldout-eval).
 
 ### Answer quality (GPT-4o judge, 1–5, n=63)
 
@@ -207,6 +209,38 @@ def ask_gdpr(question: str, max_new_tokens: int = 1024) -> str:
     return tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
 
 print(ask_gdpr("What are the main principles of GDPR?"))
+```
+
+### Adapters
+
+The repository root holds the merged model. The LoRA adapters are in `adapters/`:
+
+| Folder | Content |
+|---|---|
+| `adapters/dpo-v3b-external` | The adapter that was evaluated, before merging |
+| `adapters/sft-v2b` | The SFT model that DPO started from ("SFT only" in the tables) |
+
+To load an adapter as in the evaluation (4-bit, needs `peft`, `bitsandbytes` and a CUDA GPU):
+
+```python
+import torch
+from peft import PeftModel
+from transformers import AutoModelForCausalLM, BitsAndBytesConfig
+
+base = AutoModelForCausalLM.from_pretrained(
+    "google/gemma-2-2b-it",
+    quantization_config=BitsAndBytesConfig(
+        load_in_4bit=True,
+        bnb_4bit_use_double_quant=True,
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_compute_dtype=torch.bfloat16,
+    ),
+    device_map="auto",
+    attn_implementation="eager",
+)
+model = PeftModel.from_pretrained(
+    base, "cycloevan/gdpr_gemma-2-2b", subfolder="adapters/dpo-v3b-external"
+)
 ```
 
 ---
