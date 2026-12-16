@@ -9,20 +9,23 @@ st.set_page_config(page_title="GDPR Gemma Assistant", page_icon="⚖️", layout
 st.title("⚖️ GDPR Compliance Assistant")
 st.markdown("""
 Google's **Gemma-2B-it** 모델을 기반으로 GDPR(유럽 일반 데이터 보호 규칙) 준수를 위해 특화된 AI 어시스턴트입니다.
-DPO(Direct Preference Optimization) 기법을 통해 법적 정확성과 전문성을 높였습니다.
+SFT와 DPO(Direct Preference Optimization)로 파인튜닝한 연구용 모델입니다. 학습에 쓰지 않은 63문항 평가에서 최종 모델은 법적 정확성과 조항 정확성이 기본 모델보다 높았고, 이전 모델들은 더 낮았습니다.
+
+답변에는 잘못된 조항 번호가 포함될 수 있으며, 법률 자문이 아닙니다.
 """)
 
 # Sidebar: Model Configuration
 st.sidebar.header("🛠️ 모델 설정")
 model_option = st.sidebar.selectbox(
     "사용할 모델 단계를 선택하세요:",
-    ("DPO (최종 모델)", "SFT (지식 학습)", "Base (기본 모델)")
+    ("DPO v3b-external (최종 모델)", "DPO v1 (이전 모델)", "SFT v1 (지식 학습)", "Base (기본 모델)")
 )
 
 # Mapping option to model_path
 model_map = {
-    "DPO (최종 모델)": "dpo",
-    "SFT (지식 학습)": "sft",
+    "DPO v3b-external (최종 모델)": os.path.join(config.MODELS_DIR, "gemma-2b-gdpr-dpo-v3b-external"),
+    "DPO v1 (이전 모델)": "dpo",
+    "SFT v1 (지식 학습)": "sft",
     "Base (기본 모델)": "base"
 }
 selected_stage = model_map[model_option]

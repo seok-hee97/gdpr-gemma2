@@ -23,7 +23,7 @@ def train_sft(args):
     full_dataset = get_gdpr_dataset(
         tokenizer, stage="sft", local_path=args.local_path
     )
-    dataset_split = full_dataset.train_test_split(test_size=0.1)
+    dataset_split = full_dataset.train_test_split(test_size=0.1, seed=42)
     train_dataset = dataset_split["train"]
     eval_dataset = dataset_split["test"]
 
@@ -64,6 +64,8 @@ def train_sft(args):
     training_args = TrainingArguments(
         output_dir=args.output_dir,
         per_device_train_batch_size=args.batch_size,
+        # The default of 8 needs about 20 GB for Gemma 2's logits alone (256k vocabulary)
+        per_device_eval_batch_size=args.batch_size,
         gradient_accumulation_steps=args.gradient_accumulation_steps,
         learning_rate=args.learning_rate,
         num_train_epochs=args.epochs,
@@ -89,6 +91,8 @@ def train_sft(args):
         peft_config=peft_config,
         dataset_text_field="text",
         max_seq_length=config.MAX_LENGTH,
+        # The chat template already starts with <bos>; TRL's default would add a second one
+        dataset_kwargs={"add_special_tokens": False},
         tokenizer=tokenizer,
         args=training_args,
     )

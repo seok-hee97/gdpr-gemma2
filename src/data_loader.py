@@ -2,6 +2,7 @@ import os
 from datasets import load_dataset
 from transformers import AutoTokenizer
 from . import config
+from .prompts import question_text, user_message
 
 
 def get_gdpr_dataset(tokenizer: AutoTokenizer, stage="sft", split='train[:]',
@@ -31,11 +32,10 @@ def get_gdpr_dataset(tokenizer: AutoTokenizer, stage="sft", split='train[:]',
 
     def format_sft(example):
         """Format for Supervised Fine-Tuning (Prompt + Response)."""
-        instruction = example['instruction']
-        input_text = example.get('input', '') or ''
         response = example['output']
 
-        user_content = f"{instruction}\n\n{input_text}".strip()
+        # Same user message as at inference (prompts.py)
+        user_content = user_message(question_text(example['instruction'], example.get('input')))
         messages = [
             {"role": "user", "content": user_content},
             {"role": "model", "content": response},
@@ -46,10 +46,7 @@ def get_gdpr_dataset(tokenizer: AutoTokenizer, stage="sft", split='train[:]',
 
     def format_dpo(example):
         """Format for Direct Preference Optimization (Prompt + Chosen + Rejected)."""
-        instruction = example['instruction']
-        input_text = example.get('input', '') or ''
-
-        user_content = f"{instruction}\n\n{input_text}".strip()
+        user_content = user_message(question_text(example['instruction'], example.get('input')))
         messages = [{"role": "user", "content": user_content}]
         prompt = tokenizer.apply_chat_template(
             messages, tokenize=False, add_generation_prompt=True

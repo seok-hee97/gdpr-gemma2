@@ -1,12 +1,14 @@
 import argparse
-from transformers import AutoTokenizer, AutoModelForCausalLM, pipeline
+from transformers import AutoTokenizer, AutoModelForCausalLM, pipeline, set_seed
 from peft import PeftModel
 from datasets import load_dataset
 import json
 from tqdm import tqdm
 from . import config
+from .prompts import question_text, user_message
 
 def generate_rejections(args):
+    set_seed(args.seed)
     config.ensure_base_model()
 
     # 1. Load SFT Model (Base + Adapter)
@@ -39,9 +41,8 @@ def generate_rejections(args):
     # Generator for memory efficiency
     def data_generator():
         for example in dataset:
-            instruction = example['instruction']
-            input_text = example['input']
-            prompt_content = f"{instruction}\n\n{input_text}"
+            # The prompt the SFT model is trained and used with (prompts.py)
+            prompt_content = user_message(question_text(example['instruction'], example['input']))
             messages = [{"role": "user", "content": prompt_content}]
             yield tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
 
@@ -52,7 +53,7 @@ def generate_rejections(args):
     
     # pipe에 generator를 넘기면 배치를 유지하며 결과를 하나씩 내뱉습니다.
     # return_full_text=False를 사용해 프롬프트를 제외한 답변만 추출합니다.
-    for i, output in enumerate(tqdm(pipe(data_generator(), batch_size=args.batch_size, max_new_tokens=args.max_new_tokens, do_sample=True, temperature=0.9, return_full_text=False), total=len(dataset))):
+    for i, output in enumerate(tqdm(pipe(data_generator(), batch_size=args.batch_size, max_new_tokens=args.max_new_tokens, do_sample=True, temperature=0.9, return_full_text=False, add_special_tokens=False), total=len(dataset))):
         rejected_response = output[0]['generated_text'].strip()
         
         dynamic_data.append({
@@ -78,10 +79,11 @@ if __name__ == "__main__":
     parser.add_argument("--output_path", type=str, default=config.DYNAMIC_DATASET_PATH)
     parser.add_argument("--batch_size", type=int, default=4)
     parser.add_argument(
-        "--max_new_tokens", type=int, default=512,
-        help="Max tokens per rejection. 256 creates length bias (rejected ~45%% of chosen). "
-             "512 is closer to chosen average (~2,226 chars ≈ 550 tokens).",
+        "--max_new_tokens", type=int, default=1536,
+        help="Max tokens per rejection. A low limit cuts rejections short and teaches DPO a "
+             "length preference: at 256, 278 of 316 hit the limit; at 512, 157 of 316.",
     )
+    parser.add_argument("--seed", type=int, default=42)
     
     args = parser.parse_args()
     generate_rejections(args)

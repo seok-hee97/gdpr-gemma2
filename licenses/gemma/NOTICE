@@ -1,0 +1,10 @@
+Gemma is provided under and subject to the Gemma Terms of Use found at gemma.ai/resources/terms
+
+Modification notice: the model weights distributed with this file are a modified
+version of google/gemma-2-2b-it. They were fine-tuned (QLoRA SFT followed by DPO)
+and the resulting LoRA adapter was merged into the base weights.
+
+Use of these weights is subject to the use restrictions in Section 3.2 of the
+Gemma Terms of Use, including the Gemma Prohibited Use Policy at
+gemma.ai/resources/prohibited_use_policy. A copy of the Gemma Terms of Use is
+included as GEMMA_TERMS_OF_USE.md.

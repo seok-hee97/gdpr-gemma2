@@ -1,21 +1,33 @@
 from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig, pipeline
 from peft import PeftModel
 from . import config
+from .prompts import SYSTEM_PROMPT, user_message  # noqa: F401  (SYSTEM_PROMPT kept for importers)
 import os
 
+
+def resolve_model_path(model_path):
+    """Map the "base", "sft" and "dpo" shortcuts to their paths; return anything else unchanged."""
+    return {
+        "base": config.BASE_MODEL_PATH,
+        "sft": config.SFT_MODEL_PATH,
+        "dpo": config.DPO_MODEL_PATH,
+    }.get(model_path, model_path)
+
+
 class GDPRInference:
-    def __init__(self, model_path="dpo"):
+    def __init__(self, model_path="dpo", prompt_bos="single", prompt_format="system"):
         """
         model_path: "base", "sft", "dpo" 중 선택하거나 특정 경로 입력
+        prompt_bos: "single" (correct) or "double", the "<bos><bos>" prompts the models
+            trained before 2026-12-16 saw; generate_with_stats() only, for comparison runs
+        prompt_format: see prompts.user_message(); "question" only for comparison runs
         """
-        if model_path == "base":
-            self.model_name = config.BASE_MODEL_PATH
-        elif model_path == "sft":
-            self.model_name = config.SFT_MODEL_PATH
-        elif model_path == "dpo":
-            self.model_name = config.DPO_MODEL_PATH
-        else:
-            self.model_name = model_path
+        if prompt_bos not in ("single", "double"):
+            raise ValueError(f"prompt_bos must be 'single' or 'double', not {prompt_bos!r}")
+        user_message("", prompt_format)  # validate
+        self.model_name = resolve_model_path(model_path)
+        self.prompt_bos = prompt_bos
+        self.prompt_format = prompt_format
 
         print(f"Initializing Inference Engine for path: {self.model_name}")
         config.ensure_base_model()
@@ -63,20 +75,28 @@ class GDPRInference:
             max_new_tokens=512,
         )
 
-    def generate(self, prompt, max_new_tokens=512, temperature=0.1, top_p=0.2):
-        # System prompt for GDPR expertise
-        system_prompt = "You are a professional GDPR compliance assistant. Provide accurate, legal, and clear guidance based on the General Data Protection Regulation."
-        
-        # Gemma-2 often works best when system prompt is integrated into the user message if not natively supported
-        full_user_content = f"{system_prompt}\n\nQuestion: {prompt}"
-        
-        messages = [{"role": "user", "content": full_user_content}]
-        formatted_prompt = self.tokenizer.apply_chat_template(
-            messages, 
-            add_generation_prompt=True, 
+    def format_prompt(self, prompt):
+        messages = [{"role": "user", "content": user_message(prompt, self.prompt_format)}]
+        return self.tokenizer.apply_chat_template(
+            messages,
+            add_generation_prompt=True,
             tokenize=False
         )
-        
+
+    def reset_cache(self):
+        """Drop the generation cache that transformers keeps between calls. Gemma 2's cache only
+        grows, so its size depends on the earlier prompts; a different size changes the rounding
+        and can change a sampled answer even with the same seed."""
+        model = self.model.get_base_model() if hasattr(self.model, "get_base_model") else self.model
+        if hasattr(model, "_cache"):
+            del model._cache
+
+    def generate_with_stats(self, prompt, max_new_tokens=512, temperature=0.1, top_p=0.2):
+        """Same generation as generate(), plus the number of new tokens and whether
+        the answer was cut off at max_new_tokens."""
+        formatted_prompt = self.format_prompt(prompt)
+        # The chat template already starts with <bos>; adding special tokens gives a second one
+        add_special = self.prompt_bos == "double"
         outputs = self.pipe(
             formatted_prompt,
             max_new_tokens=max_new_tokens,
@@ -84,7 +104,42 @@ class GDPRInference:
             temperature=temperature,
             top_p=top_p,
             truncation=True,
-            pad_token_id=self.tokenizer.eos_token_id
+            pad_token_id=self.tokenizer.eos_token_id,
+            add_special_tokens=add_special,
+            return_tensors=True,
+        )
+        prompt_ids = self.tokenizer(formatted_prompt, add_special_tokens=add_special)["input_ids"]
+        all_ids = [int(t) for t in outputs[0]["generated_token_ids"]]
+        if all_ids[:len(prompt_ids)] != prompt_ids:
+            raise RuntimeError("Generated sequence does not start with the prompt tokens")
+        new_ids = all_ids[len(prompt_ids):]
+        stopped = bool(new_ids) and new_ids[-1] in self._stop_token_ids()
+        text = self.tokenizer.decode(new_ids, skip_special_tokens=True).strip()
+        return {
+            "text": text,
+            "new_tokens": len(new_ids),
+            "hit_limit": len(new_ids) >= max_new_tokens and not stopped,
+        }
+
+    def _stop_token_ids(self):
+        ids = {self.tokenizer.eos_token_id, self.tokenizer.convert_tokens_to_ids("<end_of_turn>")}
+        eos = self.model.generation_config.eos_token_id
+        ids.update(eos if isinstance(eos, (list, tuple)) else [eos])
+        ids.discard(None)
+        return ids
+
+    def generate(self, prompt, max_new_tokens=512, temperature=0.1, top_p=0.2):
+        formatted_prompt = self.format_prompt(prompt)
+
+        outputs = self.pipe(
+            formatted_prompt,
+            max_new_tokens=max_new_tokens,
+            do_sample=True,
+            temperature=temperature,
+            top_p=top_p,
+            truncation=True,
+            pad_token_id=self.tokenizer.eos_token_id,
+            add_special_tokens=False,  # the chat template already starts with <bos>
         )
         
         # Extract response after the last turn

@@ -1,0 +1,20 @@
+# Secrets: never bake API keys into an image layer
+.env
+.env.*
+!.env.example
+
+# Large artifacts: mount these as volumes instead
+models/
+data/
+eval/
+log/
+
+# Not needed at runtime
+.git
+.gitignore
+.cache/
+**/__pycache__/
+**/.DS_Store
+notebooks/
+AGENTS.md
+MEMO.md
