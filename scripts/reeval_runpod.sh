@@ -48,6 +48,10 @@ has_secret() {  # set in the environment, or in .env
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || { echo "No NVIDIA GPU found."; exit 1; }
 has_secret HF_TOKEN || { echo "Set HF_TOKEN (needed to download google/gemma-2-2b-it)."; exit 1; }
 for m in $MODELS; do
+    # Runs with another seed (retrain_runpod.sh, SEED=...) are found by their folder name
+    if [[ -z "${MODEL_PATHS[$m]:-}" && -d "models/gemma-2b-gdpr-$m" ]]; then
+        MODEL_PATHS[$m]="models/gemma-2b-gdpr-$m"
+    fi
     path=${MODEL_PATHS[$m]:-}
     [[ -n "$path" ]] || { echo "Unknown model '$m'. Known: ${!MODEL_PATHS[*]}"; exit 1; }
     if [[ "$path" != base && ! -f "$path/adapter_model.safetensors" ]]; then
