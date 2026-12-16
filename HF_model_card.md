@@ -64,7 +64,10 @@ QLoRA.
 > model instead.
 >
 > The training had known problems, listed under [Known issues](#known-issues).
-> They are fixed in the code, but this model has not been retrained.
+> Later models were retrained without them, and one scores above the base
+> model on two of four criteria; they are described in the
+> [GitHub README](https://github.com/seok-hee97/gdpr-gemma2#evaluation-results).
+> The weights published here are still the original ones.
 
 > **Disclaimer**: This model provides informational guidance only and **does
 > not constitute legal advice**. Always consult a qualified legal
@@ -175,10 +178,10 @@ The GDPR has 99 articles, so a higher number is invented.
    2.67 / 2.79, against 2.25 / 1.75 / 2.51 / 2.60) and is still below Base on
    all four criteria, so the difference in format does not explain the gap.
 
-The training code has been fixed for all four, but these weights have not
-been retrained. The
+The training code has been fixed for all four. These weights come from before
+the fixes. The
 [GitHub README](https://github.com/seok-hee97/gdpr-gemma2#evaluation-results)
-has the full comparison and the list of issues.
+has the full comparison, including the retrained models, and the list of issues.
 
 ---
 

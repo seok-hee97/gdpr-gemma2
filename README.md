@@ -7,7 +7,7 @@
 - Implemented QLoRA for efficient, resource-friendly training
 - Qualitative evaluation using LLM-as-a-judge (GPT-4o)
 
-> **Status:** on 63 held-out questions, every fine-tuned variant scores below the base `gemma-2-2b-it`, and the published DPO model scores lowest. These models were trained with [known issues](#known-issues-with-these-results) that are now fixed in the code; retraining is pending. This is not a legal-advice tool.
+> **Status (2026-12-16):** after retraining with [the known issues](#known-issues-with-the-first-models) fixed, one model scores above the base `gemma-2-2b-it` on 63 held-out questions: DPO with externally written rejections (DPO v3b-external), on Legal Correctness and Article Accuracy. Every other fine-tuned model tested on these questions scores below Base on at least two of the four criteria. The model published on Hugging Face is still the old DPO v1, which scores lowest. This is not a legal-advice tool.
 
 ## Project Description
 This project fine-tunes Google's Gemma 2 2B (`gemma-2-2b-it`) for English Q&A about the GDPR (General Data Protection Regulation),
@@ -49,7 +49,7 @@ and measures whether supervised fine-tuning (SFT) and Direct Preference Optimiza
 │   ├── eval.py             # ROUGE/BLEU/BertScore Evaluation
 │   ├── judge.py            # LLM-as-a-judge (GPT-4o) Assessment
 │   ├── compare_results.py  # Model comparison: permutation tests, repetition, citations
-│   ├── dev_check.py        # Choose a DPO checkpoint by repetition on dev questions
+│   ├── dev_check.py        # Choose a DPO checkpoint on dev questions (repetition, then judge score)
 │   ├── filter_rejections.py # DPO pair quality filter (length/citation bias)
 │   ├── diagnose_prompt.py  # Prompt-format A/B diagnostic
 │   ├── push_datasets.py    # Push SFT/DPO datasets to HF Hub
@@ -91,20 +91,80 @@ Run the three stages in order:
    The reference model is a frozen copy of the SFT adapter, so the first logged loss should be about 0.69.
    An output directory that already has checkpoints is refused; pass `--resume` to continue the same run.
 
+   DPO over-trains within tens of steps here, and the eval loss does not show it. To choose a checkpoint as for the retrained models, save every 10 steps (`--max_steps 300 --stop_at 50 --save_steps 10 --save_total_limit 0`) and compare the checkpoints on questions kept out of training with `src/dev_check.py`; `scripts/retrain_runpod.sh` does both.
+
 ### 3. Evaluation & Inference
 - **Benchmark:** `python -m src.eval --model_path <adapter dir or base> --output_csv <file>`
   Defaults to the held-out [sims2k/GDPR_QA_instruct_eval_dataset](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_eval_dataset) (63 questions) and 1,536 new tokens. Each answer is saved as it is generated; pass `--resume` to continue an interrupted run.
 - **Qualitative Judge:** `python -m src.judge --input_csv <eval file> --output_csv <file>`
   Judges every answer with GPT-4o; `--resume` works the same way.
 - **Comparison:** `python -m src.compare_results --dir <results dir>` prints judge means with paired permutation tests against Base, plus truncation, repetition and citation counts.
-- **On a Runpod GPU pod:** `bash scripts/setup_runpod.sh` installs the pinned packages in a venv. Then `bash scripts/reeval_runpod.sh` re-evaluates Base, SFT v1, DPO v1 and SFT v2, and `bash scripts/retrain_runpod.sh` retrains SFT v2 and both DPO v3 variants (≥24 GB GPU). Options are listed at the top of each script.
+- **On a Runpod GPU pod:** `bash scripts/setup_runpod.sh` installs the pinned packages in a venv. Then `bash scripts/reeval_runpod.sh` re-evaluates Base, SFT v1, DPO v1 and SFT v2, and `bash scripts/retrain_runpod.sh` repeats the retraining of SFT v2 and both DPO v3 variants (needs 24 GB of GPU memory; the self-play DPO peaked at 23.1 GiB on an RTX 3090). Options are listed at the top of each script.
 - **Web Assistant:** `streamlit run app.py`
 
 ## Evaluation Results
 
-### Held-out evaluation (2026-12-15)
+### Held-out evaluation
 
-63 questions from [sims2k/GDPR_QA_instruct_eval_dataset](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_eval_dataset), none of which are in the training data. Up to 1,536 new tokens, one `<bos>`, 4-bit weights, temperature 0.1, top_p 0.2, a fixed seed per question; generated on an RTX 3070 (Runpod). Every answer was judged by GPT-4o (`gpt-4o-2024-08-06`, temperature 0, 1–5 scale).
+63 questions from [sims2k/GDPR_QA_instruct_eval_dataset](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_eval_dataset), none of which are in the training data. Up to 1,536 new tokens, one `<bos>`, 4-bit weights, temperature 0.1, top_p 0.2, a fixed seed per question. Every answer was judged by GPT-4o (`gpt-4o-2024-08-06`, temperature 0, 1–5 scale). Base and the first models were run on an RTX 3070 on 2026-12-15, the retrained models on an RTX 3090 on 2026-12-16.
+
+#### Retrained models (2026-12-16)
+
+| Model | Training |
+|---|---|
+| Base | `gemma-2-2b-it`, no fine-tuning |
+| SFT v2b | SFT on 2,277 pairs (316 original + 1,961 synthetic) |
+| DPO v3b-selfplay | SFT v2b + DPO on rejections generated by SFT v2b (275 training pairs); checkpoint at step 10, after 40 pairs |
+| DPO v3b-external | SFT v2b + DPO on targeted rejections from GPT-4o-mini (1,986 training pairs); checkpoint at step 30, after 120 pairs |
+
+**Judge scores.** In brackets: difference from Base and p from a paired permutation test (10,000 sign flips, not corrected for multiple comparisons).
+
+| Criterion | Base | SFT v2b | DPO v3b-selfplay | DPO v3b-external |
+|---|---|---|---|---|
+| Legal Correctness | 2.98 | 2.81 (−0.17, p=0.14) | 2.54 (−0.44, p<0.001) | **3.19** (+0.21, p=0.01) |
+| Article Accuracy | 2.45 | 2.56 (+0.10, p=0.54) | 2.11 (−0.35, p=0.03) | **3.03** (+0.58, p<0.001) |
+| Compliance Alignment | 3.54 | 3.16 (−0.38, p=0.005) | 2.92 (−0.62, p<0.001) | **3.67** (+0.13, p=0.23) |
+| Clarity | 4.16 | 3.54 (−0.62, p<0.001) | 3.16 (−1.00, p<0.001) | **4.17** (+0.02, p=1.0) |
+
+**Automatic metrics and answer behaviour** (63 answers per model)
+
+| | Base | SFT v2b | DPO v3b-selfplay | DPO v3b-external |
+|---|---|---|---|---|
+| ROUGE-L | 0.190 | **0.207** | 0.199 | 0.183 |
+| BLEU | 0.093 | **0.138** | 0.122 | 0.128 |
+| BERTScore F1 | 0.847 | 0.850 | 0.849 | **0.854** |
+| Mean new tokens | 938 | 672 | 766 | 569 |
+| Answers cut off at 1,536 tokens | 3 | 7 | 16 | **0** |
+| Answers that repeat themselves | 4 | 14 | 22 | **0** |
+| Answers citing at least one article | 50 | 56 | 47 | **61** |
+| Cited articles also in the reference (precision) | 0.40 | 0.55 | **0.57** | 0.35 |
+| Reference articles also cited (recall) | 0.32 | 0.32 | 0.23 | **0.44** |
+
+What these results show:
+- **DPO v3b-external scores above Base on Legal Correctness and Article Accuracy**, also after Holm correction over the four criteria (p = 0.03 and p < 0.001), and level with it on Compliance Alignment and Clarity. It is also above SFT v2b, the model it started from, and above DPO v3b-selfplay on all four criteria (p < 0.001).
+- **It no longer repeats itself.** No answer loops or is cut off, against 14 looping answers for SFT v2b. This is not the whole gain: on the 58 questions where neither Base nor this model loops or is cut off, it is still ahead on Legal Correctness (+0.19, p=0.03) and Article Accuracy (+0.54, p<0.001).
+- **Self-generated rejections made the model worse.** DPO v3b-selfplay is below SFT v2b on all four criteria (p ≤ 0.02). Only its step-10 checkpoint passed the repetition check; from step 20 on it repeated itself more than SFT v2b.
+- **SFT alone stays below Base** on Compliance Alignment and Clarity. SFT v2b does not differ significantly from the first SFT v2, so the corrected prompt format made no measurable difference.
+
+What they do not show:
+- **Which change made the difference.** Compared with the first DPO v3-external, the reference model, the prompt, the SFT model and the number of steps all changed (30 steps instead of 500). That first model was not evaluated on these questions.
+- **That the citations can be trusted.** 3.03 out of 5 is still low. The model cites in more answers, which the Article Accuracy rubric rewards, and it finds more of the reference's articles, but the share of its citations that match the reference is not higher than for Base. Some answers are confidently wrong: asked about the dispute resolution procedure in Article 65(1)(a), it described an internal company process.
+- **How stable the result is.** Each model was trained once and answered each question once, and there is one judge and one reference set. Base also ran before the generation-cache fix described below and the retrained models after it, which adds noise but no known bias.
+
+**How the DPO checkpoints were chosen.** On 64 questions that no training stage used, checkpoints that looped or were cut off more often than SFT v2b were excluded; of the others, the one with the highest mean judge score was taken (`gpt-4o-mini`, to save cost). The held-out questions played no part. A first rule that looked only at repetition was replaced before any held-out answer existed, because it ignored quality: the external checkpoint at step 150 hardly repeats itself, but its answers had already become worse.
+
+| DPO v3b-external, step | SFT v2b | 10 | 20 | **30** | 40 | 50 | 100 | 150 | 200 | 250 | 300 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Looping or cut off (of 64) | 3 | 3 | 1 | **1** | 0 | 0 | 0 | 1 | 4 | 7 | 7 |
+| Mean judge score (dev) | 4.25 | 4.31 | 4.41 | **4.43** | 4.38 | 4.31 | 4.09 | 4.02 | – | – | – |
+
+| DPO v3b-selfplay, step | SFT v2b | **10** | 20 | 30 | 40 | 50 | 100 | 150 | 200 |
+|---|---|---|---|---|---|---|---|---|---|
+| Looping or cut off (of 64) | 3 | **3** | 6 | 16 | 16 | 12 | 22 | 43 | 44 |
+
+The dev scores come from another judge and other questions, so they cannot be compared with the held-out scores.
+
+#### First models, trained before the fixes (2026-12-15)
 
 | Model | Training |
 |---|---|
@@ -153,16 +213,13 @@ Each model answered every question once, so the scores include some sampling noi
 
 In the training format, SFT v1 and DPO v1 are below Base on all four criteria (p < 0.001 for each). SFT v2 is below Base on Compliance Alignment (−0.48, p = 0.003) and Clarity (−0.62, p < 0.001); its Legal Correctness (−0.24, p = 0.06) and Article Accuracy (−0.06, p = 0.77) do not differ significantly. Between the two formats, only SFT v1 changes significantly, and it scores lower in its training format (Legal Correctness −0.21, p = 0.046; Article Accuracy −0.27, p = 0.026).
 
-#### What the results show
+What the results of the first models show:
 - **All three fine-tuned models score below Base** on unseen questions, most of them significantly. The only exception is SFT v2's Article Accuracy, which is level with Base.
 - **DPO v1, the model published on Hugging Face, scores lowest.** Two thirds of its answers run to the token limit, most of those repeat the same phrase, and 14 cite articles that do not exist.
 - **ROUGE and BLEU rank the SFT models above Base, while the judge ranks them below.** Matching the reference wording does not mean the answer is correct.
 - **Repetition explains much of the gap, not all of it.** Answers that repeat or are cut off score far lower (SFT v2 Legal Correctness 1.75, against 3.02 for its other answers). On the questions where neither Base nor the model repeats or is cut off, the gap shrinks, but Base still scores higher on most criteria. That subset is chosen after seeing the answers, so it is only indicative.
 - **The prompt format does not explain the gap.** No fine-tuned model scores significantly higher in the format it was trained on, and the pattern against Base stays the same. The loss in quality comes from the training as it was done (see Known issues).
 - The earlier evaluation on training questions (below) found SFT v1 and SFT v2 level with Base. That evaluation favoured the fine-tuned models, as expected.
-
-#### What they do not show
-- **That fine-tuning done correctly would also lower the scores.** All of these models were trained with the issues listed under [Known issues](#known-issues-with-these-results): the DPO reference model was wrong, and every training prompt started with two `<bos>` tokens.
 
 ### Earlier evaluation on training questions (superseded)
 
@@ -193,9 +250,9 @@ Run on DGX Spark: ROUGE / BLEU / BertScore on 100 samples, GPT-4o as judge (1–
 | Compliance Alignment | 3.62 | 3.62 | 3.40 | 3.18 | 3.48 | 2.20 | 2.94 |
 | Clarity | 4.10 | 4.12 | 3.74 | 3.32 | 3.86 | 2.36 | 2.92 |
 
-On these questions no fine-tuned model was significantly better than Base; both DPO v3 models were significantly worse on all four criteria (p < 0.001). The DPO v3 models were not re-evaluated on the held-out set because their training runs were flawed (issues 5, 6 and 8); they will be replaced by retrained versions.
+On these questions no fine-tuned model was significantly better than Base; both DPO v3 models were significantly worse on all four criteria (p < 0.001). The DPO v3 models were not re-evaluated on the held-out set because their training runs were flawed (issues 5, 6 and 8); the retrained DPO v3b models above replace them.
 
-### Known issues with these results
+### Known issues with the first models
 
 **Evaluation** (issues 1–4 affect only the earlier evaluation; the held-out evaluation fixes them)
 1. **The test questions came from the training set.** `train[:100]` is part of the data used for every fine-tuned model; after the 90/10 split, about 90 of the 100 questions were trained on.
@@ -203,7 +260,7 @@ On these questions no fine-tuned model was significantly better than Base; both 
 3. **The Article Accuracy rubric gave 3 points to an answer that cites nothing**, which is more than any model's average. It rewarded not citing. The revised rubric gives 1 when an article is needed but none is cited.
 4. **One judge pass on 50 samples.** The held-out evaluation judges every answer at temperature 0.
 
-**Training** (these affect every fine-tuned model above)
+**Training** (these affect SFT v1 and v2 and every DPO model up to v3, not the retrained models)
 
 5. **The DPO reference was Base instead of the SFT model** in every DPO run.
 6. **DPO v3-selfplay was trained on two different rejection sets.** The training log and the two saved rejection files indicate that the run stopped at step 71 and continued after the rejections had been regenerated with a longer token limit.
@@ -212,14 +269,14 @@ On these questions no fine-tuned model was significantly better than Base; both 
 9. **Every training prompt started with two `<bos>` tokens.** The chat template already adds `<bos>`, and the tokenizer added a second one in SFT training, DPO training (TRL 0.8.6), rejection generation and the earlier evaluations.
 10. **Training and inference used different prompts.** Training sent the bare question; evaluation and the app send the system prompt, then `Question: …`. DPO answers also ended with `<eos>` instead of the `<end_of_turn>` that SFT and the chat template use.
 
-The training code now fixes issues 5–7, 9 and 10: SFT adapter as DPO reference, `--resume` only for an unchanged run, 1,536-token rejections, and one `<bos>` with the same prompt (`src/prompts.py`) in every stage. The models above have not been retrained yet.
+The training code now fixes issues 5–7, 9 and 10: SFT adapter as DPO reference, `--resume` only for an unchanged run, 1,536-token rejections, and one `<bos>` with the same prompt (`src/prompts.py`) in every stage. Issue 8 came back even with the correct reference: the log-probability of the chosen answers fell from −721 at step 10 to −1121 at step 100 and −1506 at step 300. The retrained models avoid it by stopping early (see above).
 
 ## Limitations & Future Improvements
 
 ### Current Limitations
-- **Worse than the base model** on held-out questions — see the results above.
-- **Repetition** — the fine-tuned models often repeat a phrase until the token limit (14–37 of 63 answers, against 4 for Base).
-- **Unreliable article citations** — Article Accuracy averages 1.75–2.49 out of 5 across all models, including Base. Check every citation against the regulation.
+- **A modest gain at best** — only DPO v3b-external scores above the base model, on two of four criteria, and it is not the published model. The published DPO v1 scores well below Base.
+- **Repetition** — every fine-tuned model except DPO v3b-external often repeats a phrase until the token limit (14–37 of 63 answers, against 4 for Base).
+- **Unreliable article citations** — Article Accuracy averages 1.75–3.03 out of 5 across all models, including Base. Check every citation against the regulation.
 - **English only** — the training data is English.
 - **Static knowledge** — does not cover EDPB guidelines, CJEU rulings or national authority decisions published after training.
 
@@ -230,12 +287,14 @@ The training code now fixes issues 5–7, 9 and 10: SFT adapter as DPO reference
 | Prompt format test | Does the system prompt added at inference hurt the fine-tuned models? | No visible difference (3 questions, 2 formats, 3 models) |
 | DPO v2: filtering + IPO + β=0.3 | Does cleaner preference data help? | Scores dropped. Three changes were made at once, so the cause is unknown |
 | SFT v2: 316 → 2,277 pairs | Does more SFT data help? | No significant change on training questions; on held-out questions SFT v2 ≈ SFT v1, both below Base |
-| DPO v3: self-generated vs external rejections | Which rejection source works better? | Inconclusive (issues 5, 6 and 8) |
-| Held-out re-evaluation (63 questions) | Do the fine-tuned models beat Base on unseen questions? | No. All three score lower; DPO v1 lowest |
+| DPO v3: self-generated vs external rejections | Which rejection source works better? | Inconclusive (issues 5, 6 and 8); repeated with v3b below |
+| Held-out re-evaluation (63 questions) | Do the first fine-tuned models beat Base on unseen questions? | No. All three score lower; DPO v1 lowest |
+| SFT v2b: corrected prompt format | Does training on the inference prompt with one `<bos>` help? | No significant difference from SFT v2 |
+| DPO v3b: corrected reference, early stop | Which rejection source works better? | External: above Base on two of four criteria. Self-generated: below the SFT model it started from |
 
 ### Next Steps
-- Retrain SFT v2 and both DPO v3 variants with the fixed training code, then evaluate them on the held-out set: `bash scripts/setup_runpod.sh` and `bash scripts/retrain_runpod.sh` on a GPU with at least 24 GB (an 8 GB card runs out of memory for both SFT and DPO).
-- Compare SFT v2 with its retrained version, which differs from it mainly in the training prompt (issues 9 and 10), to see whether training on the prompt used at inference changes the scores.
+- Repeat the DPO v3b-external training with other seeds, and judge it with a second model, to see how stable the gain is.
+- Decide whether DPO v3b-external replaces DPO v1 on Hugging Face.
 - Retrieval over the GDPR text is the natural approach to citation errors, but is out of scope for this project.
 
 ## License
@@ -256,7 +315,7 @@ The fine-tuned weights are a derivative of Gemma 2 and are subject to the [Gemma
 
 ### Datasets
 - [sims2k/GDPR_QA_instruct_dataset (HF)](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_dataset) — primary training set
-- [sims2k/GDPR_QA_instruct_eval_dataset (HF)](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_eval_dataset) — held-out evaluation set (not used yet)
+- [sims2k/GDPR_QA_instruct_eval_dataset (HF)](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_eval_dataset) — held-out evaluation set (63 questions)
 - [tamjidrahat/gdpr-dataset (GitHub)](https://github.com/tamjidrahat/gdpr-dataset)
 - [Is Your Policy Compliant? — ACM paper (2022)](https://dl.acm.org/doi/10.1145/3559613.3563195)
 

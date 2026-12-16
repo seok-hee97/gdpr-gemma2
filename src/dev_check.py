@@ -1,31 +1,42 @@
-"""Choose a DPO checkpoint by how often it repeats itself on questions kept out of training.
+"""Choose a DPO checkpoint on questions kept out of training.
 
-The eval loss does not show this: an earlier DPO run reached 98% preference accuracy after 100
-steps and its eval loss kept falling, while the likelihood of the good answers collapsed.
+The eval loss does not work for this: it kept falling while the DPO runs started to repeat
+themselves or lost quality. The rule used here:
+  1. Eligible: checkpoints with no more answers that loop or hit the token limit than the SFT model.
+  2. Among these, the highest mean of the four judge criteria; ties go to the earlier checkpoint.
+  3. If none is eligible: the fewest such answers; ties go to the earlier checkpoint.
 
   python -m src.dev_check make --sft_data data/gdpr_sft_combined.jsonl --output data/gdpr_dev.jsonl
       Write the dev questions: the first 64 rows of the validation split of src.sft_train, so the
       SFT model has not seen them. Pass the file to src.dpo_train as --exclude_path.
 
   python -m src.dev_check run --dev data/gdpr_dev.jsonl --adapters <sft> <run>/checkpoint-* \\
-      --output_dir eval/dev_dpo --copy_selected_to models/<name>
-      Answer the dev questions with every adapter (batched, near-greedy as in src.eval) and select
-      the checkpoint with the fewest answers that loop or hit the token limit; ties go to the
-      later checkpoint. The first adapter is the SFT model, for comparison; it is never selected.
+      --output_dir eval/dev_dpo
+      Answer the dev questions with every adapter (batched, near-greedy as in src.eval), count the
+      bad answers and write eval_<adapter>.csv for src.judge. The first adapter is the SFT model,
+      for comparison; it is never selected.
+
+  python -m src.dev_check select --dev_dir eval/dev_dpo --copy_selected_to models/<name>
+      Apply the rule. If judge scores are missing, print the src.judge commands that make them and
+      exit with status 3. Needs no GPU.
 
 The 63 held-out questions are not used here: choosing on them would bias the final evaluation.
 """
 import argparse
+import csv
 import json
 import os
 import re
 import shutil
+import sys
 
 from . import config
 from .compare_results import is_looping
 from .prompts import question_text, user_message
 
 DEV_SIZE = 64
+DEV_JUDGE_MODEL = "gpt-4o-mini"  # cheaper than the judge of the final evaluation
+NEEDS_JUDGE = 3  # exit status of select when judge scores are missing
 
 
 def make(args):
@@ -47,9 +58,78 @@ def step_of(path):
     return int(match.group(1)) if match else -1
 
 
-def select(results):
-    """Fewest bad answers; ties go to the later checkpoint. results[0] is the SFT model."""
-    return min(results[1:], key=lambda r: (r["loop_or_cut"], -r["step"]))
+def label_of(path):
+    return re.sub(r"[^\w.-]+", "_", path.strip("./"))
+
+
+def eligible_checkpoints(results):
+    """Checkpoints with no more bad answers than the SFT model, which is results[0]."""
+    return [r for r in results[1:] if r["loop_or_cut"] <= results[0]["loop_or_cut"]]
+
+
+def choose(results, scores):
+    """Apply the rule in the module docstring. scores maps an adapter path to its judge mean."""
+    eligible = eligible_checkpoints(results)
+    if not eligible:
+        return min(results[1:], key=lambda r: (r["loop_or_cut"], r["step"]))
+    if len(eligible) == 1:
+        return eligible[0]
+    return min(eligible, key=lambda r: (-scores[r["adapter"]], r["step"]))
+
+
+def read_judge(dev_dir, result):
+    """Return (mean of the four criteria, judge model), or None if not every answer is judged."""
+    import pandas as pd
+
+    from .judge import CRITERIA, _sha256, run_file_path
+
+    label = label_of(result["adapter"])
+    path = os.path.join(dev_dir, f"judge_{label}.csv")
+    if not os.path.exists(path):
+        return None
+    judged = pd.read_csv(path)
+    if len(judged) != result["n"]:
+        return None
+    with open(run_file_path(path), encoding="utf-8") as f:
+        settings = json.load(f)["settings"]
+    if settings["input_csv_sha256"] != _sha256(os.path.join(dev_dir, f"eval_{label}.csv")):
+        raise SystemExit(f"{path} was made for other answers; delete it and judge again.")
+    return float(judged[CRITERIA].mean().mean()), settings["judge_model"]
+
+
+def select(args):
+    with open(os.path.join(args.dev_dir, "dev_check.json"), encoding="utf-8") as f:
+        results = json.load(f)["results"]
+    judged = {r["adapter"]: read_judge(args.dev_dir, r) for r in results}
+    eligible = eligible_checkpoints(results)
+    missing = [r["adapter"] for r in eligible if judged[r["adapter"]] is None]
+    if len(eligible) > 1 and missing:
+        print("These judge scores are needed first (OPENAI_API_KEY; add --resume to continue one):")
+        for adapter in missing:
+            name = os.path.join(args.dev_dir, "{}_" + label_of(adapter) + ".csv")
+            print(f"  python -m src.judge --judge_model {DEV_JUDGE_MODEL} "
+                  f"--input_csv {name.format('eval')} --output_csv {name.format('judge')}")
+        return NEEDS_JUDGE
+    if len({v[1] for a, v in judged.items() if v and a in {r["adapter"] for r in eligible}}) > 1:
+        raise SystemExit("The checkpoints were scored by different judge models.")
+
+    scores = {a: v[0] for a, v in judged.items() if v}
+    chosen = choose(results, scores)["adapter"]
+    for r in results:
+        score = f"{scores[r['adapter']]:.3f}" if r["adapter"] in scores else "-"
+        mark = "SFT" if r is results[0] else "eligible" if r in eligible else ""
+        print(f"{r['adapter']}: loop or cut {r['loop_or_cut']}/{r['n']}, judge mean {score} {mark}")
+    print("SELECTED", chosen)
+    record = {"selected": chosen, "results": [{**r, "judge_mean": scores.get(r["adapter"])} for r in results]}
+    with open(os.path.join(args.dev_dir, "selection.json"), "w", encoding="utf-8") as f:
+        json.dump(record, f, indent=2)
+    if args.copy_selected_to:
+        os.makedirs(args.copy_selected_to, exist_ok=True)
+        shutil.copy2(os.path.join(args.dev_dir, "selection.json"), args.copy_selected_to)
+        # The weights go last: their presence marks the folder as complete
+        for name in ("adapter_config.json", "adapter_model.safetensors"):
+            shutil.copy2(os.path.join(chosen, name), args.copy_selected_to)
+    return 0
 
 
 def run(args):
@@ -120,23 +200,17 @@ def run(args):
             "mean_new_tokens": round(sum(a["new_tokens"] for a in answers) / len(answers), 1),
         })
         print(results[-1], flush=True)
-        label = re.sub(r"[^\w.-]+", "_", path.strip("./"))
-        with open(os.path.join(args.output_dir, f"answers_{label}.jsonl"), "w", encoding="utf-8") as f:
-            for ex, a in zip(dev, answers):
-                f.write(json.dumps({"instruction": ex["instruction"], **a}, ensure_ascii=False) + "\n")
+        with open(os.path.join(args.output_dir, f"eval_{label_of(path)}.csv"), "w",
+                  encoding="utf-8", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["id", "prompt", "reference", "prediction", "new_tokens", "hit_limit"])
+            for k, (ex, a) in enumerate(zip(dev, answers)):
+                writer.writerow([k, question_text(ex["instruction"], ex.get("input")), ex["output"],
+                                 a["text"], a["new_tokens"], a["cut"]])
 
     record = {"dev": args.dev, "max_new_tokens": args.max_new_tokens, "results": results}
-    if len(results) > 1:
-        record["selected"] = select(results)["adapter"]
-        print("SELECTED", record["selected"])
     with open(os.path.join(args.output_dir, "dev_check.json"), "w", encoding="utf-8") as f:
         json.dump(record, f, indent=2)
-    if args.copy_selected_to and "selected" in record:
-        os.makedirs(args.copy_selected_to, exist_ok=True)
-        # The weights go last: their presence marks the folder as complete
-        for name in ("adapter_config.json", "adapter_model.safetensors"):
-            shutil.copy2(os.path.join(record["selected"], name), args.copy_selected_to)
-        shutil.copy2(os.path.join(args.output_dir, "dev_check.json"), args.copy_selected_to)
 
 
 if __name__ == "__main__":
@@ -150,8 +224,10 @@ if __name__ == "__main__":
     p.add_argument("--dev", default="data/gdpr_dev.jsonl")
     p.add_argument("--adapters", nargs="+", required=True, help="The SFT adapter, then the checkpoints")
     p.add_argument("--output_dir", required=True)
-    p.add_argument("--copy_selected_to", default=None)
     p.add_argument("--max_new_tokens", type=int, default=1536)
     p.add_argument("--batch_size", type=int, default=32)
+    p = sub.add_parser("select")
+    p.add_argument("--dev_dir", required=True, help="The --output_dir of run, with the judge files")
+    p.add_argument("--copy_selected_to", default=None)
     args = parser.parse_args()
-    {"make": make, "run": run}[args.command](args)
+    sys.exit({"make": make, "run": run, "select": select}[args.command](args))

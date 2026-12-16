@@ -19,6 +19,7 @@ from transformers import (
     AutoTokenizer,
     TrainingArguments,
     BitsAndBytesConfig,
+    TrainerCallback,
     set_seed
 )
 from peft import PeftModel
@@ -106,6 +107,17 @@ def prepare_output_dir(args):
             "Cannot resume: these differ from the original run: " + ", ".join(changed)
         )
     return True
+
+
+class StopAt(TrainerCallback):
+    """End training early but keep the learning-rate schedule of the full run."""
+
+    def __init__(self, step):
+        self.step = step
+
+    def on_step_end(self, args, state, control, **kwargs):
+        if state.global_step >= self.step:
+            control.should_training_stop = True
 
 
 def exclude_questions(dataset, path):
@@ -256,6 +268,7 @@ def train_dpo(args):
         ref_adapter_name=REFERENCE_ADAPTER,
         max_prompt_length=config.MAX_PROMPT_LENGTH,
         max_length=config.MAX_LENGTH,
+        callbacks=[StopAt(args.stop_at)] if args.stop_at else None,
     )
 
     print(f"Starting Stage 3: DPO Alignment with {len(train_dataset)} train and {len(eval_dataset)} eval samples...")
@@ -278,6 +291,9 @@ if __name__ == "__main__":
     parser.add_argument("--epochs", type=int, default=config.DPO_EPOCHS)
     parser.add_argument("--max_steps", type=int, default=-1,
                         help="Stop after this many optimizer steps (overrides --epochs)")
+    parser.add_argument("--stop_at", type=int, default=None,
+                        help="End at this step (a multiple of --save_steps) with the learning-rate "
+                             "schedule of --max_steps or --epochs")
     parser.add_argument("--save_steps", type=int, default=100, help="Save and evaluate every N steps")
     parser.add_argument("--save_total_limit", type=int, default=3,
                         help="Checkpoints to keep; 0 keeps all, to choose one with src.dev_check")

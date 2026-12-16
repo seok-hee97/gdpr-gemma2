@@ -234,7 +234,17 @@ produced a **DPO v3-external** model that, scored by GPT-4o on 50 questions:
 the base model as the DPO reference instead of the SFT model, the self-play run
 mixed two rejection sets, and the test questions came from the training data.
 The run on this dataset was also over-optimised: the log-probability of the chosen
-answers fell sharply during training. The models have not been retrained.
+answers fell sharply during training.
+
+**Retrained on 2026-12-16** with the SFT model as the reference, on 1,986 of
+these pairs (64 questions were kept aside to choose a checkpoint, 6 pairs with
+identical answers were dropped, 10% went to validation), and stopped after
+30 steps, i.e. after 120 pairs. On 63 held-out questions scored by GPT-4o, this
+model scored **above Base** on Legal Correctness (3.19 vs 2.98, p = 0.01) and
+Article Accuracy (3.03 vs 2.45, p < 0.001), and level on Compliance and Clarity.
+A model trained the same way on self-generated rejections scored below Base on
+all four. Training longer on these pairs lowered the quality again: the best
+checkpoint was at step 30, and the judge scores fell from step 40 on.
 
 ## Known limitations
 
