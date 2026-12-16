@@ -83,6 +83,14 @@ class GDPRInference:
             tokenize=False
         )
 
+    def reset_cache(self):
+        """Drop the generation cache that transformers keeps between calls. Gemma 2's cache only
+        grows, so its size depends on the earlier prompts; a different size changes the rounding
+        and can change a sampled answer even with the same seed."""
+        model = self.model.get_base_model() if hasattr(self.model, "get_base_model") else self.model
+        if hasattr(model, "_cache"):
+            del model._cache
+
     def generate_with_stats(self, prompt, max_new_tokens=512, temperature=0.1, top_p=0.2):
         """Same generation as generate(), plus the number of new tokens and whether
         the answer was cut off at max_new_tokens."""

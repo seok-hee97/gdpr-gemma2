@@ -167,8 +167,10 @@ def run_evaluation(args):
         for i in tqdm(todo):
             example = dataset[i]
             prompt = build_prompt(example)
-            # Seed per question, so an answer does not depend on where a resumed run started
+            # Own seed and own cache per question, so an answer does not depend on the questions
+            # before it or on where a resumed run started
             set_seed(args.seed + i)
+            infer.reset_cache()
             out = infer.generate_with_stats(
                 prompt, max_new_tokens=args.max_new_tokens, temperature=TEMPERATURE, top_p=TOP_P
             )
