@@ -8,6 +8,7 @@ models/
 data/
 eval/
 log/
+dist/
 
 # Not needed at runtime
 .git
@@ -15,6 +16,6 @@ log/
 .cache/
 **/__pycache__/
 **/.DS_Store
-notebooks/
+tests/
 AGENTS.md
 MEMO.md

@@ -5,8 +5,7 @@
 #
 # - Creates /workspace/venv on top of the image's CUDA torch (--system-site-packages).
 #   The image's Python refuses system-wide pip installs (PEP 668).
-# - Installs the versions in requirements.txt, except: sentencepiece>=0.2 (0.1.99 has no
-#   Python 3.12 wheel), numpy<2 and pyarrow<17 (datasets 2.19), and no streamlit.
+# - Installs requirements.txt without torch (the image's CUDA build is used) and streamlit.
 # - Downloads google/gemma-2-2b-it (needs HF_TOKEN in the environment or in .env) and the
 #   scoring models, so parallel jobs do not race for them.
 # Tested on 2026-12-15 with torch 2.8.0+cu128 and an RTX 3070.
@@ -20,11 +19,7 @@ fi
 # shellcheck disable=SC1091
 source "$VENV/bin/activate"
 pip install -q --upgrade pip
-pip install -q \
-    "transformers==4.43.0" "datasets==2.19.1" "trl==0.8.6" "peft==0.11.1" "bitsandbytes>=0.42.0" \
-    "accelerate==0.30.1" "huggingface_hub==0.23.2" "python-dotenv==1.2.2" "rich==14.3.3" \
-    "evaluate==0.4.6" "rouge_score==0.1.2" "absl-py==2.4.0" "nltk==3.9.4" "bert_score==0.3.13" \
-    "openai==2.30.0" "pandas>=2.0.0" "tqdm>=4.66.0" "sentencepiece>=0.2" "numpy<2" "pyarrow<17"
+pip install -q -r <(grep -vE '^(torch|streamlit)[=<>]' requirements.txt)
 python -c "import torch, transformers, trl, peft; print('torch', torch.__version__, '| transformers', transformers.__version__, '| trl', trl.__version__, '| peft', peft.__version__, '| GPU', torch.cuda.get_device_name(0))"
 
 if [[ -z "${HF_TOKEN:-}" ]] && ! grep -q '^HF_TOKEN=.' .env 2>/dev/null; then

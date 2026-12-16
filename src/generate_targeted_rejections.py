@@ -23,7 +23,6 @@ Usage:
 import argparse
 import json
 import os
-import random
 import time
 from openai import OpenAI
 from tqdm import tqdm
