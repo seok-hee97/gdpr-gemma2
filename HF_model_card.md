@@ -60,9 +60,11 @@ supervised fine-tuning (SFT) on GDPR question–answer pairs, then a short Direc
 Preference Optimization (DPO) against wrong answers written by another model.
 
 > **What to expect.** On 63 held-out GDPR questions scored by GPT-4o, this model
-> scores above `gemma-2-2b-it` on Legal Correctness and Article Accuracy, and
+> scores above `gemma-2-2b-it` on Article Accuracy and Legal Correctness, and
 > level with it on Compliance Alignment and Clarity. The gain is modest, and it
-> was measured on one training run. **Its article citations are often wrong**
+> was measured on one training run. The gain in Legal Correctness comes mainly
+> from questions that begin with an instruction text also used in training; on
+> the others it is not significant. **Its article citations are often wrong**
 > (3.03 out of 5): check each one against the regulation.
 
 > **The model changed on 2026-12-16.** Earlier downloads contain a different
@@ -86,7 +88,8 @@ Preference Optimization (DPO) against wrong answers written by another model.
 
 63 questions from
 [`sims2k/GDPR_QA_instruct_eval_dataset`](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_eval_dataset),
-none of which are in the training data. Up to 1,536 new tokens, temperature
+none of which are in the training data, although 20 begin with an instruction
+text that is (see below). Up to 1,536 new tokens, temperature
 0.1, top_p 0.2. Every answer was scored by GPT-4o (`gpt-4o-2024-08-06`,
 temperature 0, 1–5 scale). The models were evaluated as LoRA adapters on the
 4-bit base model. The weights published here are the same adapter merged into
@@ -125,6 +128,12 @@ An answer "repeats itself" when some 6-word sequence occurs 10 or more times.
 
 ### How far to trust these numbers
 
+- **The Legal Correctness gain may not carry over to other kinds of questions.**
+  20 of the 63 questions begin with the same "Create a detailed step-by-step
+  guide…" text as 44 training pairs. On those, the difference from Base is +0.45
+  (p = 0.003); on the other 43 it is +0.09 (p = 0.43). Article Accuracy rises in
+  both groups: +0.60 (p = 0.002) and +0.57 (p < 0.001). The split was made after
+  the results were known, so treat it as a caution.
 - **One run.** The model was trained once and answered each question once, with
   one judge and one set of reference answers. Whether the same training gives
   the same gain again has not been tested.

@@ -107,8 +107,10 @@ print(ds[0])
   held-out questions, GPT-4o judge). Many of the lower scores come from answers
   that repeat themselves. A short DPO on top of it, with
   [external rejections](https://huggingface.co/datasets/cycloevan/gdpr-dpo-2277-targeted),
-  scored above Base on Legal Correctness and Article Accuracy and level on the
-  other two.
+  scored above Base on Article Accuracy and Legal Correctness and level on the
+  other two. The gain in Legal Correctness comes mainly from 20 of the 63
+  questions, which begin with an instruction text that also occurs here (+0.45,
+  against +0.09, p = 0.43, on the other 43).
 - **Not for evaluating models trained on it**: the 316 original pairs are
   included here. Use `sims2k/GDPR_QA_instruct_eval_dataset` as a held-out set.
 
@@ -245,6 +247,9 @@ identical answers were dropped, 10% went to validation), and stopped after
 30 steps, i.e. after 120 pairs. On 63 held-out questions scored by GPT-4o, this
 model scored **above Base** on Legal Correctness (3.19 vs 2.98, p = 0.01) and
 Article Accuracy (3.03 vs 2.45, p < 0.001), and level on Compliance and Clarity.
+The gain in Legal Correctness comes mainly from 20 of the questions, which begin
+with an instruction text that also occurs in this dataset (+0.45, against +0.09,
+p = 0.43, on the other 43); the gain in Article Accuracy holds in both groups.
 A model trained the same way on self-generated rejections scored below Base on
 all four. Training longer on these pairs lowered the quality again: the best
 checkpoint was at step 30, and the judge scores fell from step 40 on.
