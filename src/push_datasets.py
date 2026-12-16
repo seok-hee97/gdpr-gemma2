@@ -101,11 +101,13 @@ print(ds[0])
 - **English only**.
 - **Not a retrieval substitute**: article citations inside outputs are
   model-generated and should be verified against the official GDPR text.
-- **No measured gain over Base**: in the source project, training
-  `gemma-2-2b-it` on this data gave GPT-4o scores that did not differ
-  significantly from Base on any of four criteria (n=50). That evaluation used
-  questions from the training data and answers cut at 512 tokens, so treat it
-  as preliminary.
+- **SFT on this data alone did not beat Base**: in the source project,
+  `gemma-2-2b-it` fine-tuned on it scored below the base model on Compliance
+  and Clarity and level on Legal Correctness and Article Accuracy (SFT v2b, 63
+  held-out questions, GPT-4o judge). Many of the lower scores come from answers
+  that repeat themselves. A short DPO on top of it, with
+  [external rejections](https://huggingface.co/datasets/cycloevan/gdpr-dpo-2277-targeted),
+  scored above Base.
 - **Not for evaluating models trained on it**: the 316 original pairs are
   included here. Use `sims2k/GDPR_QA_instruct_eval_dataset` as a held-out set.
 
@@ -281,11 +283,25 @@ def _load_jsonl(path: str):
         return [json.loads(line) for line in f if line.strip()]
 
 
-def push_one(jsonl_path: str, repo_id: str, card: str, private: bool):
-    if not os.path.isfile(jsonl_path):
-        raise FileNotFoundError(f"Dataset JSONL not found: {jsonl_path}")
+def push_card(repo_id: str, card: str):
+    HfApi(token=config.HF_TOKEN).upload_file(
+        path_or_fileobj=card.encode("utf-8"),
+        path_in_repo="README.md",
+        repo_id=repo_id,
+        repo_type="dataset",
+        commit_message="docs: dataset card",
+    )
+
+
+def push_one(jsonl_path: str, repo_id: str, card: str, private: bool, card_only: bool = False):
     if not config.HF_TOKEN:
         raise RuntimeError("HF_TOKEN not set. Check .env or run `huggingface-cli login`.")
+    if card_only:
+        push_card(repo_id, card)
+        print(f"Card updated: https://huggingface.co/datasets/{repo_id}")
+        return
+    if not os.path.isfile(jsonl_path):
+        raise FileNotFoundError(f"Dataset JSONL not found: {jsonl_path}")
 
     print(f"[1/4] Loading {jsonl_path}")
     rows = _load_jsonl(jsonl_path)
@@ -305,20 +321,7 @@ def push_one(jsonl_path: str, repo_id: str, card: str, private: bool):
 
     print(f"[4/4] Pushing dataset to {repo_id}")
     ds.push_to_hub(repo_id, token=config.HF_TOKEN, private=private)
-
-    # Upload the README (dataset card)
-    api = HfApi(token=config.HF_TOKEN)
-    tmp_card = jsonl_path + ".README.md.tmp"
-    with open(tmp_card, "w", encoding="utf-8") as f:
-        f.write(card)
-    api.upload_file(
-        path_or_fileobj=tmp_card,
-        path_in_repo="README.md",
-        repo_id=repo_id,
-        repo_type="dataset",
-        commit_message="docs: dataset card",
-    )
-    os.remove(tmp_card)
+    push_card(repo_id, card)
 
     print(f"\n✅ {repo_id} pushed: https://huggingface.co/datasets/{repo_id}\n")
 
@@ -326,9 +329,9 @@ def push_one(jsonl_path: str, repo_id: str, card: str, private: bool):
 def main(args):
     which = args.which.lower()
     if which in ("sft", "all"):
-        push_one(SFT_PATH, SFT_REPO_ID, SFT_CARD, args.private)
+        push_one(SFT_PATH, SFT_REPO_ID, SFT_CARD, args.private, args.card_only)
     if which in ("dpo", "all"):
-        push_one(DPO_PATH, DPO_REPO_ID, DPO_CARD, args.private)
+        push_one(DPO_PATH, DPO_REPO_ID, DPO_CARD, args.private, args.card_only)
 
 
 if __name__ == "__main__":
@@ -344,6 +347,9 @@ if __name__ == "__main__":
         "--private",
         action="store_true",
         help="Upload as private repo (default: public)",
+    )
+    parser.add_argument(
+        "--card_only", action="store_true", help="Update the dataset card and leave the data as it is"
     )
     args = parser.parse_args()
     main(args)
