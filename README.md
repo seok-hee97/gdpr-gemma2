@@ -62,6 +62,7 @@ and measures whether supervised fine-tuning (SFT) and Direct Preference Optimiza
 ├── models/                 # Model artifacts (Base/SFT/DPO)
 ├── eval/                   # Evaluation results and LLM-judge reports
 ├── licenses/gemma/         # Gemma Terms of Use and NOTICE, uploaded with the weights
+├── LICENSE                 # MIT, for the code in this repository
 ├── app.py                  # Streamlit Web Interface
 ├── Dockerfile              # Containerized Deployment
 └── requirements.txt        # Python dependencies
@@ -324,7 +325,10 @@ The training code now fixes issues 5–7, 9 and 10: SFT adapter as DPO reference
 
 ## License
 
-The fine-tuned weights are a derivative of Gemma 2 and are subject to the [Gemma Terms of Use](licenses/gemma/GEMMA_TERMS_OF_USE.md), including the [Prohibited Use Policy](https://gemma.ai/resources/prohibited_use_policy).
+The code in this repository is released under the [MIT License](LICENSE). It does not cover the model weights or the datasets:
+
+- **Weights:** the fine-tuned weights are a derivative of Gemma 2 and are subject to the [Gemma Terms of Use](licenses/gemma/GEMMA_TERMS_OF_USE.md), including the [Prohibited Use Policy](https://gemma.ai/resources/prohibited_use_policy).
+- **Datasets:** each dataset on Hugging Face states its license on its own card.
 
 ---
 
