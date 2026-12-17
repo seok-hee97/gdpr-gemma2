@@ -11,7 +11,6 @@ RUN apt-get update && apt-get install -y \
 # 파이썬 의존성 설치
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-RUN pip install --no-cache-dir rouge_score evaluate tqdm pandas
 
 # 프로젝트 코드 복사
 COPY . .

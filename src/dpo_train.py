@@ -56,6 +56,7 @@ def _build_run_config(args):
         "learning_rate": args.learning_rate,
         "epochs": args.epochs,
         "max_steps": args.max_steps,
+        "seed": args.seed,
         "exclude_sha256": _sha256(args.exclude_path) if args.exclude_path else None,
         "batch_size": args.batch_size,
         "gradient_accumulation_steps": args.gradient_accumulation_steps,
@@ -136,7 +137,7 @@ def exclude_questions(dataset, path):
 
 def train_dpo(args):
     resume = prepare_output_dir(args)
-    set_seed(42)
+    set_seed(args.seed)
     config.ensure_base_model()
 
     # 1. Load Tokenizer (SFT 단계에서 사용된 것과 동일하게)
@@ -251,6 +252,7 @@ def train_dpo(args):
         gradient_checkpointing=True,
         gradient_checkpointing_kwargs={"use_reentrant": False},  # PEFT 호환
         max_grad_norm=1.0,  # Gradient clipping (DPO 안정성)
+        seed=args.seed,
     )
 
     # 5. DPO Trainer (SFT PEFT 모델이 이미 로드되어 있으므로 peft_config 불필요)
@@ -300,6 +302,8 @@ if __name__ == "__main__":
     parser.add_argument("--exclude_path", type=str, default=None,
                         help="JSONL with questions to leave out of training and validation")
     parser.add_argument("--beta", type=float, default=config.DPO_BETA)
+    parser.add_argument("--seed", type=int, default=42,
+                        help="Training randomness (dropout, data order); the 90/10 split is fixed")
     parser.add_argument(
         "--loss_type",
         type=str,

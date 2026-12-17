@@ -28,6 +28,8 @@
 #
 # Options (environment variables): STAGES="1 2 3 4 5", REJECTION_BATCH=16, DPO_STEPS=300,
 #   SELFPLAY_STEPS=200, STOP_AT=50, SAVE_STEPS=10, DEV_BATCH=32, PARALLEL (see reeval_runpod.sh)
+#   SEED=42: training seed. Any other value repeats the whole training under names ending in
+#   -seed<N>, next to the first run; the data split and the dev questions stay the same.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 if [[ -z "${VIRTUAL_ENV:-}" && -f /workspace/venv/bin/activate ]]; then
@@ -43,10 +45,13 @@ LOG=log/retrain
 DEV=data/gdpr_dev.jsonl
 SAVE_STEPS=${SAVE_STEPS:-10}
 STOP_AT=${STOP_AT:-50}
-SFT=models/gemma-2b-gdpr-sft-v2b
-SELFPLAY_DATA=data/gdpr_selfplay_dpo_v3.jsonl
-DPO_SELFPLAY=models/gemma-2b-gdpr-dpo-v3b-selfplay
-DPO_EXTERNAL=models/gemma-2b-gdpr-dpo-v3b-external
+SEED=${SEED:-42}
+TAG=""
+if [[ $SEED != 42 ]]; then TAG="-seed$SEED"; fi
+SFT=models/gemma-2b-gdpr-sft-v2b$TAG
+SELFPLAY_DATA=data/gdpr_selfplay_dpo_v3$TAG.jsonl
+DPO_SELFPLAY=models/gemma-2b-gdpr-dpo-v3b-selfplay$TAG
+DPO_EXTERNAL=models/gemma-2b-gdpr-dpo-v3b-external$TAG
 mkdir -p "$LOG"
 
 want() { [[ " $STAGES " == *" $1 "* ]]; }
@@ -56,10 +61,8 @@ mem_mib=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | he
 if (( mem_mib < 20000 )); then
     echo "The GPU has ${mem_mib} MiB; SFT and DPO need at least 24 GB."; exit 1
 fi
-for f in data/gdpr_sft_combined.jsonl data/gdpr_targeted_dpo.jsonl; do
-    [[ -f $f ]] || { echo "Missing $f (copy the training data to the pod first)."; exit 1; }
-done
-note "start: stages [$STAGES], commit $(git rev-parse --short HEAD 2>/dev/null || echo unknown), GPU $(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)"
+python -m src.download_data  # leaves existing files alone
+note "start: stages [$STAGES], seed $SEED, commit $(git rev-parse --short HEAD 2>/dev/null || echo unknown), GPU $(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)"
 
 check_first_loss() {  # stop the run if the first logged DPO loss is not ~0.693
     local log=$1 pid=$2 loss=""
@@ -88,7 +91,7 @@ run_dpo() {  # run_dpo <name> <dataset> <output_dir> <steps>
         if compgen -G "$run/checkpoint-*" >/dev/null; then args+=(--resume); fi
         note "$name: start ${args[*]:-}"
         python -m src.dpo_train --sft_model_path "$SFT" --dataset_path "$data" --output_dir "$run" \
-            --beta 0.1 --loss_type sigmoid --max_steps "$steps" --stop_at "$STOP_AT" \
+            --beta 0.1 --loss_type sigmoid --seed "$SEED" --max_steps "$steps" --stop_at "$STOP_AT" \
             --save_steps "$SAVE_STEPS" --save_total_limit 0 --exclude_path "$DEV" ${args[@]+"${args[@]}"} >> "$log" 2>&1 &
         local pid=$!
         if [[ ${#args[@]} == 0 ]]; then check_first_loss "$log" "$pid"; fi
@@ -119,7 +122,7 @@ if want 1; then
         if [[ -d $SFT ]]; then mv "$SFT" "$SFT.unfinished.$(date +%s)"; fi
         note "1 SFT: start"
         python -m src.sft_train --local_path data/gdpr_sft_combined.jsonl --output_dir "$SFT" \
-            > "$LOG/sft-v2b.log" 2>&1
+            --seed "$SEED" > "$LOG/sft-v2b$TAG.log" 2>&1
         note "1 SFT: done"
     fi
 fi
@@ -131,18 +134,18 @@ if want 2; then
         [[ -f $SFT/adapter_model.safetensors ]] || { echo "Stage 2 needs $SFT"; exit 1; }
         note "2 rejections: start"
         python -m src.generate_rejections --sft_model_path "$SFT" --output_path "$SELFPLAY_DATA.partial" \
-            --batch_size "${REJECTION_BATCH:-16}" > "$LOG/rejections.log" 2>&1
+            --batch_size "${REJECTION_BATCH:-16}" --seed "$SEED" > "$LOG/rejections$TAG.log" 2>&1
         mv "$SELFPLAY_DATA.partial" "$SELFPLAY_DATA"
         note "2 rejections: done"
     fi
 fi
 
-if want 3; then run_dpo dpo-v3b-selfplay "$SELFPLAY_DATA" "$DPO_SELFPLAY" "${SELFPLAY_STEPS:-200}"; fi
-if want 4; then run_dpo dpo-v3b-external data/gdpr_targeted_dpo.jsonl "$DPO_EXTERNAL" "${DPO_STEPS:-300}"; fi
+if want 3; then run_dpo "dpo-v3b-selfplay$TAG" "$SELFPLAY_DATA" "$DPO_SELFPLAY" "${SELFPLAY_STEPS:-200}"; fi
+if want 4; then run_dpo "dpo-v3b-external$TAG" data/gdpr_targeted_dpo.jsonl "$DPO_EXTERNAL" "${DPO_STEPS:-300}"; fi
 
 if want 5; then
     models=""
-    for m in sft-v2b dpo-v3b-selfplay dpo-v3b-external; do
+    for m in "sft-v2b$TAG" "dpo-v3b-selfplay$TAG" "dpo-v3b-external$TAG"; do
         if [[ -f models/gemma-2b-gdpr-$m/adapter_model.safetensors ]]; then
             models+=" $m"
         else

@@ -6,7 +6,10 @@ import os
 
 
 def resolve_model_path(model_path):
-    """Map the "base", "sft" and "dpo" shortcuts to their paths; return anything else unchanged."""
+    """Map the "final", "base", "sft" and "dpo" shortcuts to their paths; return anything else
+    unchanged. "final" is the published adapter and is downloaded when it is not here."""
+    if model_path == "final":
+        return config.final_adapter_path()
     return {
         "base": config.BASE_MODEL_PATH,
         "sft": config.SFT_MODEL_PATH,
@@ -15,9 +18,9 @@ def resolve_model_path(model_path):
 
 
 class GDPRInference:
-    def __init__(self, model_path="dpo", prompt_bos="single", prompt_format="system"):
+    def __init__(self, model_path="final", prompt_bos="single", prompt_format="system"):
         """
-        model_path: "base", "sft", "dpo" 중 선택하거나 특정 경로 입력
+        model_path: "final"(공개한 최종 모델), "base", "sft", "dpo" 중 선택하거나 특정 경로 입력
         prompt_bos: "single" (correct) or "double", the "<bos><bos>" prompts the models
             trained before 2026-12-16 saw; generate_with_stats() only, for comparison runs
         prompt_format: see prompts.user_message(); "question" only for comparison runs
@@ -39,7 +42,9 @@ class GDPRInference:
         # Load base model (하드웨어 자동 감지 + Gemma2 최적화)
         load_kwargs = {
             "torch_dtype": config.TORCH_DTYPE,
-            "device_map": "auto",
+            # "auto" puts part of the model on disk when memory is short, and PEFT 0.11.1 then
+            # fails to load the adapter (KeyError: '...embed_tokens'). Off CUDA, keep it in one place.
+            "device_map": "auto" if config.DEVICE == "cuda" else {"": config.DEVICE},
             "low_cpu_mem_usage": True,
             "attn_implementation": "eager",  # Gemma2 sliding window 호환
         }
@@ -150,9 +155,8 @@ class GDPRInference:
 
 if __name__ == "__main__":
     # 간단한 테스트 실행
-    print("Loading DPO model for test...")
-    # Fix: model_stage -> model_path
-    infer = GDPRInference(model_path="dpo")
+    print("Loading the final model for test...")
+    infer = GDPRInference()
     question = "What is the legal basis for processing data in clinical trials?"
     print(f"\nQuestion: {question}")
-    print(f"Answer: {infer.generate(question)}")
+    print(f"Answer: {infer.generate(question, max_new_tokens=1536)}")

@@ -51,7 +51,23 @@ def ensure_base_model():
 # Stage-specific output paths
 SFT_MODEL_PATH = os.path.join(MODELS_DIR, "gemma-2b-gdpr-sft")
 DPO_MODEL_PATH = os.path.join(MODELS_DIR, "gemma-2b-gdpr-dpo")
-NEW_MODEL_NAME = DPO_MODEL_PATH # Default model for evaluation
+
+# Published model (DPO v3b-external): the default for inference, evaluation and the app
+FINAL_MODEL_PATH = os.path.join(MODELS_DIR, "gemma-2b-gdpr-dpo-v3b-external")
+HF_MODEL_REPO = "cycloevan/gdpr_gemma-2-2b"
+HF_FINAL_ADAPTER = "adapters/dpo-v3b-external"
+
+def final_adapter_path():
+    """Folder of the published adapter: the local one if it was trained or copied here,
+    otherwise downloaded from the Hub. The download stays in the Hugging Face cache, so
+    scripts/retrain_runpod.sh does not take it for its own result."""
+    if os.path.exists(os.path.join(FINAL_MODEL_PATH, "adapter_config.json")):
+        return FINAL_MODEL_PATH
+    from huggingface_hub import snapshot_download
+    print(f"Downloading {HF_FINAL_ADAPTER} from {HF_MODEL_REPO}")
+    snapshot = snapshot_download(HF_MODEL_REPO, allow_patterns=[f"{HF_FINAL_ADAPTER}/*"])
+    return os.path.join(snapshot, *HF_FINAL_ADAPTER.split("/"))
+
 DYNAMIC_DATASET_PATH = os.path.join(DATA_DIR, "gdpr_dynamic_dpo.jsonl")
 
 # --- QLoRA Configuration ---

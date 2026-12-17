@@ -3,8 +3,8 @@ transformers==4.43.0
 datasets==2.19.1
 trl==0.8.6
 peft==0.11.1
-bitsandbytes>=0.42.0
-sentencepiece==0.1.99
+bitsandbytes>=0.42.0,<0.52
+sentencepiece>=0.2,<0.3
 accelerate==0.30.1
 huggingface_hub==0.23.2
 python-dotenv==1.2.2
@@ -16,5 +16,8 @@ rouge_score==0.1.2
 absl-py==2.4.0
 nltk==3.9.4
 bert_score==0.3.13
-pandas>=2.0.0
+pandas>=2.0.0,<3
 tqdm>=4.66.0
+# datasets 2.19 fails with numpy 2 when it returns arrays or tensors
+numpy<2
+pyarrow<17

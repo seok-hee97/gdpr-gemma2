@@ -143,7 +143,7 @@ def run_evaluation(args):
     from transformers import set_seed
     from .inference import GDPRInference, resolve_model_path
 
-    model_path = resolve_model_path(args.model_path or config.NEW_MODEL_NAME)
+    model_path = resolve_model_path(args.model_path)
     print(f"--- Starting Evaluation for {model_path} ---")
     if args.dataset_name == TRAINING_DATASET:
         print(
@@ -227,7 +227,8 @@ def run_evaluation(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Evaluate GDPR Model Performance")
-    parser.add_argument("--model_path", type=str, default=None, help="Path to the model to evaluate")
+    parser.add_argument("--model_path", type=str, default="final",
+                        help="Adapter folder, or final (the published model, default), base, sft or dpo")
     parser.add_argument("--dataset_name", type=str, default=HELD_OUT_DATASET,
                         help="Default: the held-out set; none of its questions are in the training data")
     parser.add_argument("--split", type=str, default="train")

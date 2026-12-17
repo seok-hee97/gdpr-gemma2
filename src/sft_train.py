@@ -12,7 +12,7 @@ from . import config
 from .data_loader import get_gdpr_dataset
 
 def train_sft(args):
-    set_seed(42)
+    set_seed(args.seed)
     config.ensure_base_model()
 
     # 1. Load Tokenizer
@@ -21,8 +21,9 @@ def train_sft(args):
 
     # 2. Load SFT Dataset with Validation Split (90/10)
     full_dataset = get_gdpr_dataset(
-        tokenizer, stage="sft", local_path=args.local_path
+        tokenizer, local_path=args.local_path
     )
+    # The split does not follow --seed: dev_check.py takes its questions from this validation part
     dataset_split = full_dataset.train_test_split(test_size=0.1, seed=42)
     train_dataset = dataset_split["train"]
     eval_dataset = dataset_split["test"]
@@ -81,6 +82,7 @@ def train_sft(args):
         metric_for_best_model="eval_loss",
         greater_is_better=False,
         max_grad_norm=1.0,
+        seed=args.seed,
     )
 
     # 6. SFT Trainer
@@ -121,6 +123,8 @@ if __name__ == "__main__":
         help="Path to local JSONL dataset (overrides HF dataset). "
              "Must have instruction/input/output fields.",
     )
+    parser.add_argument("--seed", type=int, default=42,
+                        help="Training randomness (LoRA init, dropout, data order); the split is fixed")
 
     args = parser.parse_args()
     train_sft(args)

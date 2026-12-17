@@ -1,7 +1,13 @@
-import streamlit as st
+import gc
 import os
-from src.inference import GDPRInference
+
+import streamlit as st
+
 from src import config
+from src.inference import GDPRInference
+
+# The evaluation's limit. Most answers of the final model are longer than the old 512 tokens
+MAX_NEW_TOKENS = 1536
 
 # Page config
 st.set_page_config(page_title="GDPR Gemma Assistant", page_icon="⚖️", layout="wide")
@@ -9,25 +15,44 @@ st.set_page_config(page_title="GDPR Gemma Assistant", page_icon="⚖️", layout
 st.title("⚖️ GDPR Compliance Assistant")
 st.markdown("""
 Google's **Gemma-2B-it** 모델을 기반으로 GDPR(유럽 일반 데이터 보호 규칙) 준수를 위해 특화된 AI 어시스턴트입니다.
-SFT와 DPO(Direct Preference Optimization)로 파인튜닝한 연구용 모델입니다. 학습에 쓰지 않은 63문항 평가에서 최종 모델은 법적 정확성과 조항 정확성이 기본 모델보다 높았고, 이전 모델들은 더 낮았습니다.
+SFT와 DPO(Direct Preference Optimization)로 파인튜닝한 연구용 모델입니다. 학습에 쓰지 않은 63문항 평가에서 최종 모델은 조항 정확성이 기본 모델보다 높았습니다. 법적 정확성은 학습 데이터와 같은 지시문으로 시작하는 질문에서만 뚜렷하게 높았고, 이전 모델들은 기본 모델보다 낮았습니다.
 
 답변에는 잘못된 조항 번호가 포함될 수 있으며, 법률 자문이 아닙니다.
 """)
 
+# Load model (cached to avoid reloading on every rerun). A failed load raises, so it is not
+# cached and the next rerun tries again.
+@st.cache_resource(show_spinner=False, max_entries=1)
+def get_assistant(stage):
+    return GDPRInference(model_path=stage)
+
+
+def release_model():
+    """Free the current model before another one loads; two do not fit in 16 GB."""
+    global assistant  # a callback still sees the variables of the previous run, which hold the model
+    assistant = None
+    get_assistant.clear()
+    gc.collect()
+
+
+# Mapping option to model_path. The base model and the final adapter are downloaded when they
+# are missing; the older adapters are not published, so they are listed only if they are here.
+model_map = {
+    "DPO v3b-external (최종 모델)": "final",
+    "Base (기본 모델)": "base",
+}
+for label, stage, path in (
+    ("DPO v1 (이전 모델)", "dpo", config.DPO_MODEL_PATH),
+    ("SFT v1 (지식 학습)", "sft", config.SFT_MODEL_PATH),
+):
+    if os.path.exists(os.path.join(path, "adapter_config.json")):
+        model_map[label] = stage
+
 # Sidebar: Model Configuration
 st.sidebar.header("🛠️ 모델 설정")
 model_option = st.sidebar.selectbox(
-    "사용할 모델 단계를 선택하세요:",
-    ("DPO v3b-external (최종 모델)", "DPO v1 (이전 모델)", "SFT v1 (지식 학습)", "Base (기본 모델)")
+    "사용할 모델 단계를 선택하세요:", list(model_map), on_change=release_model
 )
-
-# Mapping option to model_path
-model_map = {
-    "DPO v3b-external (최종 모델)": os.path.join(config.MODELS_DIR, "gemma-2b-gdpr-dpo-v3b-external"),
-    "DPO v1 (이전 모델)": "dpo",
-    "SFT v1 (지식 학습)": "sft",
-    "Base (기본 모델)": "base"
-}
 selected_stage = model_map[model_option]
 
 # Sidebar: About Model Info
@@ -39,20 +64,16 @@ st.sidebar.info(f"""
 - **Training Stage:** {model_option}
 """)
 
-# Load model (cached to avoid reloading on every rerun)
-@st.cache_resource(show_spinner=False)
-def get_assistant(stage):
-    try:
-        # 특정 단계의 모델 로드 시도
-        return GDPRInference(model_path=stage)
-    except Exception as e:
-        # 모델 파일이 없는 경우 등에 대한 에러 핸들링
-        st.error(f"⚠️ 모델 로드 실패: {str(e)}")
-        st.info("💡 학습(Stage 1-3)을 먼저 완료했는지 확인해 주세요. 만약 학습 전이라면 'Base (기본 모델)'을 선택해 보세요.")
-        return None
-
 # Load the selected model
-assistant = get_assistant(selected_stage)
+try:
+    assistant = get_assistant(selected_stage)
+except Exception as e:
+    assistant = None
+    st.error(f"⚠️ 모델 로드 실패: {type(e).__name__}: {e}")
+    st.info(
+        "💡 처음 실행하면 기본 모델(약 5GB)과 어댑터를 내려받습니다. .env의 HF_TOKEN, Gemma 이용 약관 동의, "
+        "남은 메모리와 디스크 공간을 확인한 뒤 페이지를 새로고침하면 다시 시도합니다."
+    )
 
 # Chat interface
 if "messages" not in st.session_state:
@@ -84,7 +105,13 @@ if prompt := st.chat_input("GDPR에 대해 궁금한 점을 물어보세요."):
         with st.chat_message("assistant"):
             with st.spinner(f"[{model_option}] 답변 생성 중..."):
                 try:
-                    response = assistant.generate(prompt)
+                    # As in the evaluation: own cache per question, so an answer does not
+                    # depend on the questions before it
+                    assistant.reset_cache()
+                    answer = assistant.generate_with_stats(prompt, max_new_tokens=MAX_NEW_TOKENS)
+                    response = answer["text"]
+                    if answer["hit_limit"]:
+                        response += f"\n\n*(답변이 최대 길이 {MAX_NEW_TOKENS:,}토큰에서 잘렸습니다.)*"
                     st.markdown(response)
                     st.session_state.messages.append({"role": "assistant", "content": response})
                 except Exception as e:

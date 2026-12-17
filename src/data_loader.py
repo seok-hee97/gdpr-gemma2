@@ -5,17 +5,14 @@ from . import config
 from .prompts import question_text, user_message
 
 
-def get_gdpr_dataset(tokenizer: AutoTokenizer, stage="sft", split='train[:]',
-                     local_path: str | None = None):
-    """Load and format the GDPR dataset based on training stage.
+def get_gdpr_dataset(tokenizer: AutoTokenizer, split='train[:]', local_path: str | None = None):
+    """Load the GDPR dataset and format it for SFT (dpo_train.py prepares its own pairs).
 
     Args:
         tokenizer: HF tokenizer with chat template.
-        stage: "sft" or "dpo" — chooses formatting function.
         split: HF split spec (used only when loading the HF dataset).
         local_path: If provided, load JSONL from this local path instead of HF.
-                    JSONL must have fields: instruction, input, output
-                    (and 'rejected' for DPO stage).
+                    JSONL must have fields: instruction, input, output.
     """
     if local_path:
         if not os.path.isfile(local_path):
@@ -44,29 +41,4 @@ def get_gdpr_dataset(tokenizer: AutoTokenizer, stage="sft", split='train[:]',
             messages, tokenize=False, add_generation_prompt=False
         )}
 
-    def format_dpo(example):
-        """Format for Direct Preference Optimization (Prompt + Chosen + Rejected)."""
-        user_content = user_message(question_text(example['instruction'], example.get('input')))
-        messages = [{"role": "user", "content": user_content}]
-        prompt = tokenizer.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True
-        )
-
-        chosen = example['output'] + tokenizer.eos_token
-        rejected = example.get(
-            'rejected',
-            "I'm not familiar with the specific GDPR regulations for this case."
-        ) + tokenizer.eos_token
-
-        return {
-            "prompt": prompt,
-            "chosen": chosen,
-            "rejected": rejected,
-        }
-
-    if stage == "sft":
-        dataset = dataset.map(format_sft, remove_columns=dataset.column_names)
-    else:
-        dataset = dataset.map(format_dpo, remove_columns=dataset.column_names)
-
-    return dataset
+    return dataset.map(format_sft, remove_columns=dataset.column_names)
