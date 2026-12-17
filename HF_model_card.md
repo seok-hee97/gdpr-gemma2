@@ -295,7 +295,7 @@ Gemma is provided under and subject to the Gemma Terms of Use found at
 in this repository as `GEMMA_TERMS_OF_USE.md`, together with a `NOTICE` file.
 By using or redistributing this model you agree to those terms, including the use
 restrictions in Section 3.2 and the
-[Gemma Prohibited Use Policy](https://gemma.ai/resources/prohibited_use_policy).
+[Gemma Prohibited Use Policy](https://gemma.ai/resources/prohibited-use/).
 
 ## Citation
 

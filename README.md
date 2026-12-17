@@ -327,7 +327,7 @@ The training code now fixes issues 5–7, 9 and 10: SFT adapter as DPO reference
 
 The code in this repository is released under the [MIT License](LICENSE). It does not cover the model weights or the datasets:
 
-- **Weights:** the fine-tuned weights are a derivative of Gemma 2 and are subject to the [Gemma Terms of Use](licenses/gemma/GEMMA_TERMS_OF_USE.md), including the [Prohibited Use Policy](https://gemma.ai/resources/prohibited_use_policy).
+- **Weights:** the fine-tuned weights are a derivative of Gemma 2 and are subject to the [Gemma Terms of Use](licenses/gemma/GEMMA_TERMS_OF_USE.md), including the [Prohibited Use Policy](https://gemma.ai/resources/prohibited-use/).
 - **Datasets:** each dataset on Hugging Face states its license on its own card.
 
 ---
@@ -340,7 +340,7 @@ The code in this repository is released under the [MIT License](LICENSE). It doe
 - [Gemma 2 announcement](https://blog.google/technology/developers/google-gemma-2/)
 - [Gemma docs](https://ai.google.dev/gemma/docs)
 - [Gemma Cookbook (GitHub)](https://github.com/google-gemini/gemma-cookbook)
-- [Aligning DPO Gemma 2B-it (Cookbook notebook)](https://github.com/google-gemini/gemma-cookbook/blob/main/Gemma/Aligning_DPO_Gemma_2b_it.ipynb)
+- [Aligning DPO Gemma 2B-it (Cookbook notebook)](https://github.com/google-gemini/gemma-cookbook/blob/main/Gemma/%5BGemma_2%5DAligning_DPO.ipynb)
 
 ### Datasets
 - [sims2k/GDPR_QA_instruct_dataset (HF)](https://huggingface.co/datasets/sims2k/GDPR_QA_instruct_dataset) — primary training set
@@ -361,7 +361,6 @@ The code in this repository is released under the [MIT License](LICENSE). It doe
 - [UKPLab/sentence-transformers (GitHub)](https://github.com/UKPLab/sentence-transformers)
 
 ### Domain Background (GDPR & DLP)
-- [Data Loss Prevention — an EU/GDPR perspective](https://grcoutlook.com/data-loss-prevention-an-eu-gdpr-perspective/)
 - [How Cato uses LLMs to improve Data Loss Prevention](https://www.catonetworks.com/blog/how-cato-uses-large-language-models-to-improve-data-loss-prevention/)
 
 ### Korean-language Resources

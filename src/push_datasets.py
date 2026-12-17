@@ -186,8 +186,8 @@ distributed:
 | Metric | Self-play (typical) | **This dataset** | Target |
 |---|---|---|---|
 | Length ratio (rejected/chosen) | 0.56 | **1.06** | ~1.0 |
-| Within ±15% target range | — | **86.7%** | — |
-| Article citation gap | 2.34/sample | **0.18/sample** | ~0 |
+| Within ±15% target range | — | **86.5%** | — |
+| Article citation gap | 2.34/sample | **about 0.2/sample** | ~0 |
 | JSON parsing success | — | 100% | — |
 
 This length-matching and citation-density-matching is intentional: it
@@ -256,6 +256,11 @@ checkpoint was at step 30, and the judge scores fell from step 40 on.
 
 ## Known limitations
 
+- **A few irregular rows**: 9 rows repeat a question (2,268 distinct questions
+  in 2,277 rows); 5 of these repeats come from the original dataset. Four
+  questions of the [SFT set](https://huggingface.co/datasets/cycloevan/gdpr-sft-2277-combined)
+  are missing. In 6 pairs `output` and `rejected` are the same text apart from
+  whitespace; drop them before training, as the source project does.
 - **English only**.
 - **Error types are synthetic**: not sampled from real model failure
   patterns; simulated via prompt engineering of GPT-4o-mini.
